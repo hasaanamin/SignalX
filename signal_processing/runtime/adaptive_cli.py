@@ -35,11 +35,13 @@ def _run(
     import numpy as np
 
     from signal_processing.core import StreamInfo
-    from signal_processing.detection import POSITIVE_SNR_IID, POSITIVE_SNR_IID_1920
+    from signal_processing.detection.profiles import ADAPTIVE_PROFILES
     from signal_processing.runtime import ProcessSourceRunner, ReplayFileFactory
 
-    if sample_rate_hz not in (1_000_000.0, 1_920_000.0):
-        raise ValueError("Adaptive replay supports 1 MS/s or 1.92 MS/s")
+    try:
+        profile = ADAPTIVE_PROFILES[sample_rate_hz]
+    except (KeyError, TypeError):
+        raise ValueError("Adaptive replay supports 1, 1.92 or 2 MS/s") from None
     if type(block_size) is not int or not 1 <= block_size <= 262144:
         raise ValueError("block_size must be an integer in [1, 262144]")
     if (
@@ -60,7 +62,7 @@ def _run(
     if dsp_scheduling not in ('priority','mmcss'):
         raise ValueError('DSP scheduling must be priority or mmcss')
     if dsp_wait is None:
-        dsp_wait = 'spin' if realtime_scheduling else 'block'
+        dsp_wait = 'block'
     if dsp_wait not in ('spin','block'):
         raise ValueError('DSP wait must be spin or block')
     if file_backend not in ('buffered','mmap'):
@@ -83,7 +85,6 @@ def _run(
     initialized = time.perf_counter()
     path = Path(path).resolve()
     stream = StreamInfo("adaptive-recording", str(path), sample_rate_hz)
-    profile = POSITIVE_SNR_IID_1920 if sample_rate_hz == 1_920_000.0 else POSITIVE_SNR_IID
     pipe = profile.create_pipeline(stream, initial_noise_power, enable_feature_analysis=False)
     factory = ReplayFileFactory(str(path), stream, block_size, True, 0.01,read_backend=file_backend)
     runner = ProcessSourceRunner(
@@ -92,12 +93,15 @@ def _run(
     )
     init_seconds = None
     latency = collections.deque(maxlen=65536)
+    from ._latency import LatencyHistogram
+    latency_all = LatencyHistogram()
     processing = collections.deque(maxlen=65536)
     maximum = 0.0
     captures = incomplete = 0
     last_release = eof_latency_ms = None
     errors = []
     from contextlib import ExitStack
+
     from ._performance import realtime_scope
     realtime_resources = ExitStack()
     realtime_policy = None
@@ -138,6 +142,7 @@ def _run(
                 if anchor is not None:
                     delay = max(0.0, (time.perf_counter_ns() - anchor) / 1e6)
                     latency.append(delay)
+                    latency_all.observe(delay)
                     maximum = max(maximum, delay)
             except BaseException:
                 runner.ack(lease, outcome="failed")
@@ -203,7 +208,9 @@ def _run(
         total_samples=source.total_samples if source else None,
         acquisition_passed=lossless,
         scheduled_lossless_passed=lossless,
-        latency_ms_percentiles=np.percentile(latency, [50, 95, 99]).tolist() if latency else [],
+        latency_ms_percentiles=latency_all.percentiles([50, 95, 99]),
+        latency_tail_ms_percentiles=np.percentile(latency, [50, 95, 99]).tolist() if latency else [],
+        latency_statistics=latency_all.snapshot(),
         maximum_latency_ms=maximum,
         eof_tail_latency_ms=eof_latency_ms,
         _last_release_ns=last_release,
@@ -226,12 +233,12 @@ def run(path, *, sample_rate_hz=1_920_000.0,block_size=16384,initial_noise_power
         capture_sink=None,processing_cpus=None,acquisition_cpus=None,queue_capacity=128,
         performance_qos=True,priority_class="normal",dsp_scheduling="priority",file_backend="buffered",dsp_wait=None,dsp_smt='reserve'):
     """Acquire and preprocess with scoped process performance scheduling."""
-    from ._performance import performance_scope
     from ._core_reservation import core_reservation
+    from ._performance import performance_scope
     if dsp_smt not in ('reserve','shared'):
         raise ValueError('DSP SMT policy must be reserve or shared')
     with performance_scope(performance_qos,prefer_fast_cpus=processing_cpus is None and acquisition_cpus is None) as scheduling:
-        enabled = performance_qos and dsp_smt == 'reserve' and dsp_wait in (None,'spin')
+        enabled = performance_qos and dsp_smt == 'reserve' and dsp_wait == 'spin'
         with core_reservation(scheduling['preferred_core_cpus'],enabled=enabled) as reservation:
             result = _run(path,sample_rate_hz=sample_rate_hz,block_size=block_size,
                 initial_noise_power=initial_noise_power,capture_sink=capture_sink,
@@ -251,7 +258,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True, help="Little-endian complex64 IQ")
     parser.add_argument(
-        "--sample-rate", type=float, choices=(1_000_000.0, 1_920_000.0), default=1_920_000.0
+        "--sample-rate", type=float, choices=(1_000_000.0, 1_920_000.0, 2_000_000.0), default=1_920_000.0
     )
     parser.add_argument("--block-size", type=int, default=16384)
     parser.add_argument(
@@ -284,7 +291,7 @@ def main(argv=None):
     parser.add_argument('--dsp-scheduling',choices=('priority','mmcss'),default='priority')
     parser.add_argument('--file-backend',choices=('buffered','mmap'),default='buffered')
     parser.add_argument('--dsp-wait',choices=('spin','block'),default=None,
-                        help='Performance mode defaults to spin on the reserved DSP core; block reduces idle CPU use')
+                        help='Blocking semaphore waits by default; spin is an explicit reserved-core experiment')
     parser.add_argument('--dsp-smt',choices=('reserve','shared'),default='reserve',
                         help='Spin mode reserves the selected core\'s SMT sibling; shared uses less CPU')
     args = parser.parse_args(argv)

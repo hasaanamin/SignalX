@@ -838,8 +838,9 @@ class StreamingCapturePipeline:
             return 0
         # A possible immediate trigger uses the ordinary chronological path.
         estimate = noise.get_estimate(block.stream.stream_id, block.sequence_number)
-        powers = np.asarray(cursor.powers)
-        if cursor.index == len(powers) or powers[cursor.index] >= self._detector._uncached_linear_thresholds(estimate)[0]:
+        powers = cursor.powers
+        thresholds = self._detector._linear_thresholds(estimate)
+        if cursor.index == len(powers) or powers[cursor.index] >= thresholds[0]:
             return 0
         preview = copy.copy(noise)
         preview._history_powers = noise._history_powers.copy()
@@ -847,14 +848,13 @@ class StreamingCapturePipeline:
         admitted = self._noise_admission_sample
         used, idx = 0, cursor.index
         runs = []
-        while idx < len(cursor.powers):
-            estimate = preview.get_estimate(block.stream.stream_id, block.sequence_number)
-            thresholds = self._detector._uncached_linear_thresholds(estimate)
+        while idx < len(powers):
             boundary = admitted+preview._adaptation_window_size-len(preview._adaptation_residual)
-            stop = min(len(cursor.powers), max(idx+1, (boundary-first_end)//hop+1))
-            crossing = np.flatnonzero(powers[idx:stop] >= thresholds[0])
-            if len(crossing):
-                stop = idx+int(crossing[0])
+            limit = min(len(powers), max(idx+1, (boundary-first_end)//hop+1))
+            stop = idx
+            on = thresholds[0]
+            while stop < limit and powers[stop] < on:
+                stop += 1
             if stop == idx:
                 break
             runs.append((stop, thresholds))
@@ -867,8 +867,10 @@ class StreamingCapturePipeline:
             used += count
             admitted += count
             idx = stop
-            if len(crossing):
+            if stop < limit or idx == len(powers):
                 break
+            estimate = preview.get_estimate(block.stream.stream_id, block.sequence_number)
+            thresholds = self._detector._linear_thresholds(estimate)
         if not runs:
             return 0
         end = first_end+(idx-1)*hop-block.start_sample

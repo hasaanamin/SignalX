@@ -80,6 +80,60 @@ def test_file_factory_closes_recording_when_warm_read_fails(tmp_path,monkeypatch
     assert len(recordings) == 1 and recordings[0].closed and recordings[0]._file.closed
 
 
+def test_in_memory_repeated_file_keeps_a_single_contiguous_clock(tmp_path, monkeypatch):
+    from signal_processing.runtime import ReplayFileFactory
+    import signal_processing.sources.replay_source as replay_module
+
+    iq = np.arange(19, dtype=np.complex64)
+    path = tmp_path / 'repeat.cf32'
+    iq.tofile(path)
+    clock = ManualClock()
+    monkeypatch.setattr(replay_module, 'MonotonicReplayClock', lambda: clock)
+    source = ReplayFileFactory(str(path), StreamInfo('repeat', 'file', 2_000_000.),
+                               8, start_sample=100, repetitions=3)()
+    try:
+        starts, segments = [], []
+        while (envelope := source.read_envelope()) is not None:
+            block = envelope.block
+            starts.append(block.start_sample)
+            segments.append(block.iq)
+            assert block.sequence_number == len(segments)-1
+            assert envelope.scheduled_monotonic_ns == 1_000_000_000 + 500*(block.end_sample-100)
+            assert block.dropped_samples_before == 0
+        assert starts == [100, 108, 116, 119, 127, 135, 138, 146, 154]
+        np.testing.assert_array_equal(np.concatenate(segments), np.tile(iq, 3))
+        snapshot = source.snapshot()
+        assert snapshot.finished and snapshot.returned_samples == 57 and snapshot.expired_samples == 0
+    finally:
+        source.close()
+
+
+def test_prefetched_file_preserves_received_bytes_and_clock_after_reset(tmp_path, monkeypatch):
+    from signal_processing.runtime import ReplayFileFactory
+    import signal_processing.sources.replay_source as replay_module
+
+    path = tmp_path / 'prefetched.cf32'
+    iq = (np.arange(35) * (1 + 2j)).astype(np.complex64)
+    iq.tofile(path)
+    clock = ManualClock()
+    monkeypatch.setattr(replay_module, 'MonotonicReplayClock', lambda: clock)
+    source = ReplayFileFactory(str(path), StreamInfo('prefetch', 'file', 2_000_000.),
+                               16, read_backend='prefetch')()
+    try:
+        for run in range(2):
+            if run:
+                source.reset()
+            assert source.snapshot().read_samples == 0
+            started = clock.now
+            blocks = [source.read_envelope() for _ in range(3)]
+            assert source.read_envelope() is None
+            np.testing.assert_array_equal(np.concatenate([b.block.iq for b in blocks]), iq)
+            assert blocks[-1].scheduled_monotonic_ns == started + 35*500
+            assert source.snapshot().expired_samples == 0
+    finally:
+        source.close()
+
+
 @pytest.mark.parametrize("block", [1, 8, 16, 29, 1024])
 @pytest.mark.parametrize("origin", [0, 1, 1000, 10**12])
 def test_replay_preserves_exact_samples_positions_and_rational_schedule(block, origin):

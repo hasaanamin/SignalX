@@ -163,3 +163,75 @@ class RecordedFileIQSource:
         self._sequence_number = 0
         if self._read_backend == 'buffered':
             self._file.seek(0)
+
+
+class PrefetchedFileIQSource:
+    """Read a fixture ahead of its replay clock using bounded raw-IQ storage."""
+
+    def __init__(self, recording: RecordedFileIQSource, block_size: int) -> None:
+        self._recording = recording
+        self._capacity = max(1, 128 * 1024 * 1024 // (8 * block_size))
+        self._start()
+
+    @property
+    def stream_info(self):
+        return self._recording.stream_info
+
+    @property
+    def total_samples(self):
+        return self._recording.total_samples
+
+    def _start(self):
+        from queue import Queue
+        from threading import Event, Thread
+
+        self._queue = Queue(self._capacity)
+        self._stop = Event()
+        self._ready = Event()
+        self._ended = False
+        self._reader = Thread(target=self._read_ahead, daemon=True, name='iq-file-read-ahead')
+        self._reader.start()
+        if not self._ready.wait(30):
+            self.close()
+            raise TimeoutError('Timed out priming IQ file read-ahead')
+
+    def _read_ahead(self):
+        from queue import Full
+
+        while not self._stop.is_set():
+            try:
+                item = self._recording.read_block()
+            except Exception as exc:
+                item = exc
+            terminal = item is None or isinstance(item, Exception)
+            while not self._stop.is_set():
+                try:
+                    self._queue.put(item, timeout=.05)
+                    break
+                except Full:
+                    continue
+            if terminal or self._queue.full():
+                self._ready.set()
+            if terminal:
+                return
+
+    def read_block(self):
+        if self._ended:
+            return None
+        item = self._queue.get()
+        if isinstance(item, Exception):
+            self._ended = True
+            raise item
+        self._ended = item is None
+        return item
+
+    def reset(self):
+        self._stop.set()
+        self._reader.join()
+        self._recording.reset()
+        self._start()
+
+    def close(self):
+        self._stop.set()
+        self._reader.join()
+        self._recording.close()

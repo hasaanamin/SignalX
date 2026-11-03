@@ -139,7 +139,19 @@ def _placement_mask(cores,eligible,acquisition=False):
     return candidates & -candidates
 
 
-def _prefer_fast(kernel,handle,acquisition=False):
+def _helper_mask(cores, eligible, index):
+    if not cores:
+        return 0
+    reserved = _placement_mask(cores, eligible) | _placement_mask(cores, eligible, True)
+    other_cores = sum(cores[:-1]) & ~reserved
+    dsp_siblings = cores[-1] & ~reserved
+    remaining = eligible & ~reserved & ~other_cores & ~dsp_siblings
+    candidates = [1 << cpu for mask in (other_cores, remaining, dsp_siblings)
+                  for cpu in range(mask.bit_length()) if mask & (1 << cpu)]
+    return candidates[index] if index < len(candidates) else 0
+
+
+def _prefer_fast(kernel,handle,acquisition=False,*,helper_index=None):
     import ctypes
     from ctypes import wintypes
     if not hasattr(kernel,'GetSystemCpuSetInformation'):
@@ -177,7 +189,8 @@ def _prefer_fast(kernel,handle,acquisition=False):
     # I/O uses another physical core rather than migrating across a CPU class
     # or sharing either DSP SMT sibling.
     eligible = _cpu_masks(data.raw[:length.value],original.value & current.Mask)[0]
-    selected = _placement_mask(cores,eligible,acquisition)
+    selected = (_placement_mask(cores,eligible,acquisition) if helper_index is None
+                else _helper_mask(cores,eligible,helper_index))
     if not selected:
         return None,None,cores
     kernel.SetThreadAffinityMask.argtypes = [wintypes.HANDLE,ctypes.c_size_t]
@@ -186,6 +199,34 @@ def _prefer_fast(kernel,handle,acquisition=False):
     if not before:
         raise ctypes.WinError(ctypes.get_last_error())
     return before,selected,cores
+
+
+def place_owned_helper_thread(index):
+    """Place a disposable DSP worker away from the main DSP and I/O threads."""
+    if sys.platform != 'win32':
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    try:
+        _prefer_fast(kernel, kernel.GetCurrentProcess(), helper_index=index)
+        kernel.GetCurrentThread.restype = wintypes.HANDLE
+        kernel.SetThreadPriority.argtypes = [wintypes.HANDLE,ctypes.c_int]
+        kernel.SetThreadPriority.restype = wintypes.BOOL
+        worker = kernel.GetCurrentThread()
+        kernel.SetThreadPriority(worker, 2)
+        if hasattr(kernel, 'SetThreadInformation'):
+            # This executor owns the thread for its lifetime. Disable
+            # execution-speed throttling on it as well as on the DSP caller.
+            kernel.SetThreadInformation.argtypes = [wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD]
+            kernel.SetThreadInformation.restype = wintypes.BOOL
+            state = (wintypes.ULONG*3)(1,1,0)
+            kernel.SetThreadInformation(worker,3,ctypes.byref(state),ctypes.sizeof(state))
+    except OSError:
+        # The worker can still run normally if its Windows affinity is restricted.
+        pass
 
 
 @contextmanager

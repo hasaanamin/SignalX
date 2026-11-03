@@ -478,13 +478,33 @@ class ReplayFileFactory:
     lateness_budget_s: float = .01
     start_sample: int = 0
     read_backend: str = 'buffered'
+    repetitions: int = 1
 
     def __call__(self):
         from signal_processing.sources import RecordedFileIQSource, ReplayIQSource, SourceMetadata
+        if self.repetitions != 1:
+            import numpy as np
+            from signal_processing.sources import ArrayIQSource
+
+            with open(self.path, 'rb') as file:
+                data = file.read()
+            if len(data) % 8:
+                raise ValueError('Recording must contain whole complex64 samples')
+            recording = ArrayIQSource(np.frombuffer(data, dtype='<c8').astype(np.complex64, copy=False),
+                                      self.stream, self.block_size, start_sample=self.start_sample,
+                                      repetitions=self.repetitions)
+            recording.read_block()
+            recording.reset()
+            return ReplayIQSource(recording, scheduled=self.scheduled, lateness_budget_s=self.lateness_budget_s,
+                                  metadata=SourceMetadata())
+        prefetch = self.read_backend == 'prefetch'
         recording = RecordedFileIQSource(self.path,self.stream,self.block_size,
-            start_sample=self.start_sample,read_backend=self.read_backend)
+            start_sample=self.start_sample,read_backend='buffered' if prefetch else self.read_backend)
         try:
-            if self.scheduled:
+            if prefetch:
+                from signal_processing.sources.file_source import PrefetchedFileIQSource
+                recording = PrefetchedFileIQSource(recording, self.block_size)
+            elif self.scheduled:
                 # Warm finite file I/O, validators and bounded scratch before
                 # readiness. Rewind without advancing the replay sample clock;
                 # the first scheduled block is still returned in full.
