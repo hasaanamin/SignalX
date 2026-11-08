@@ -35,14 +35,14 @@ class _Channel:
 
 
 class _Device:
-    def __init__(self, raw, overflow_at=None, failure=None, shift=0, blocking=False, pace=False):
+    def __init__(self, raw, overflow_at=None, failure=None, shift=0, blocking=False, pace=False, rate=1_920_000):
         self.channels = [_Channel(0, shift), _Channel(1, shift), _Channel(2)]
         self.sample_size = 4
         self.raw = raw
         self.status = 4  # Stale status must be cleared before starting a run.
         self.overflow_at = overflow_at
         self.failure = failure
-        self.blocking, self.pace = blocking, pace
+        self.blocking, self.pace, self.rate = blocking, pace, rate
         self.buffers = self.refills = 0
         self.cancelled = threading.Event()
         self.entered = threading.Event()
@@ -81,7 +81,7 @@ class _Buffer:
             raise OSError(device.failure, 'simulated driver failure')
         device.refills += 1
         if device.pace:
-            delay = device.origin + device.refills*self.count/1_920_000 - time.perf_counter()
+            delay = device.origin + device.refills*self.count/device.rate - time.perf_counter()
             if delay > 0:
                 time.sleep(delay)
         if device.refills == device.overflow_at:
@@ -115,7 +115,7 @@ class _Pluto:
 
     @sample_rate.setter
     def sample_rate(self, value):
-        assert value == 1_920_000
+        self.requested_rate = value
 
 
 def _install_driver(device, rate=1_920_000):
@@ -134,6 +134,22 @@ def driver(monkeypatch):
         monkeypatch.setitem(sys.modules, 'iio', types.SimpleNamespace(Buffer=_Buffer))
         return sdr
     return install
+
+
+@pytest.mark.parametrize('rate,bandwidth,wideband', [(2_000_000, 1_500_000, False), (5_000_000, 4_000_000, True)])
+def test_configures_and_reports_actual_rate(driver, rate, bandwidth, wideband):
+    device = _Device(np.zeros(2048, dtype=np.int16).tobytes())
+    sdr = driver(device, rate=rate)
+    config = replace(_config(block_size=1024),
+                     stream=StreamInfo('pluto', 'test', rate, 2.14e9),
+                     rf_bandwidth_hz=bandwidth, wideband=wideband)
+    source = PlutoIQSource(config)
+    try:
+        assert source.read_envelope().block.stream.sample_rate_hz == rate
+        assert source.snapshot().sample_rate_hz == sdr.requested_rate == rate
+        assert source.snapshot().rf_bandwidth_hz == bandwidth
+    finally:
+        source.close()
 
 
 @pytest.mark.parametrize('shift', [0, 4])
@@ -268,7 +284,7 @@ def test_live_cli_rejects_invalid_arguments_before_hardware_is_opened(arguments)
 @pytest.mark.parametrize('field,value', [('block_size', True), ('block_size', 0),
     ('total_blocks', 0), ('kernel_buffers', 100), ('gain_db', float('nan')),
     ('rf_bandwidth_hz', 2_000_000), ('uri', ''),
-    ('stream', StreamInfo('bad', 'test', 2_000_000., 2.14e9)),
+    ('stream', StreamInfo('bad', 'test', 2_400_000., 2.14e9)),
     ('stream', StreamInfo('bad', 'test', 1_920_000.))])
 def test_invalid_hardware_configuration_is_rejected_without_sdk(field, value):
     with pytest.raises(ValueError):
@@ -290,17 +306,19 @@ class _SimulatedPlutoFactory:
         return self.config.block_size
 
     def __call__(self):
-        _install_driver(_Device(self.raw, overflow_at=self.overflow_at, pace=True))
+        rate = int(self.stream.sample_rate_hz)
+        _install_driver(_Device(self.raw, overflow_at=self.overflow_at, pace=True, rate=rate), rate=rate)
         return PlutoIQSource(self.config)
 
 
 @pytest.mark.parametrize('mode', ['adaptive', 'lte'])
-@pytest.mark.parametrize('failure', ['none', 'sink', 'overflow'])
-def test_real_spawn_live_runner_processes_all_iq_or_reports_failure(mode, failure):
+@pytest.mark.parametrize('rate,failure', [(1_920_000, 'none'), (1_920_000, 'sink'),
+                                         (1_920_000, 'overflow'), (2_000_000, 'none')])
+def test_real_spawn_live_runner_processes_all_iq_or_reports_failure(mode, rate, failure):
     from signal_processing.runtime.pluto_cli import run
     if mode == 'lte':
         from tests.lte_pbch_fixture import waveform
-        samples = waveform(42, ports=2, frames=12, rate=1_920_000., snr_db=20.)
+        samples = waveform(42, ports=2, frames=12, rate=rate, snr_db=20.)
         # Keep the independent encoded waveform within the 12-bit ADC range.
         samples *= .8/max(np.abs(samples.real).max(), np.abs(samples.imag).max())
     else:
@@ -312,7 +330,8 @@ def test_real_spawn_live_runner_processes_all_iq_or_reports_failure(mode, failur
     words[:, 0] = np.rint(samples.real*2048).astype(np.int16)
     words[:, 1] = np.rint(samples.imag*2048).astype(np.int16)
     quantized = (words[:, 0].astype(np.float32)+1j*words[:, 1].astype(np.float32))/2048
-    factory = _SimulatedPlutoFactory(_config(total_blocks=count), words.tobytes(),
+    config = replace(_config(total_blocks=count), stream=StreamInfo('pluto-test', 'test', rate, 2.14e9))
+    factory = _SimulatedPlutoFactory(config, words.tobytes(),
         overflow_at=2 if failure == 'overflow' else None)
     delivered = []
     def sink(value):
@@ -332,6 +351,7 @@ def test_real_spawn_live_runner_processes_all_iq_or_reports_failure(mode, failur
     if failure == 'none':
         assert result['acquisition_passed'], result
         assert result['processed_samples'] == len(samples) and delivered
+        assert result['source']['sample_rate_hz'] == rate
         assert not result['latency_passed']  # Real work cannot meet the impossible deadline.
         if mode == 'lte':
             assert result['decoded_mibs'] >= 1

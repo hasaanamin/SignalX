@@ -53,7 +53,7 @@ class FFTBank:
                 _correlation_powers(self.correlations,powers,0,n-first,capacity,127+first,mirror_limit)
 
 
-def optional_bank(kernels):
+def optional_bank(kernels, *, workers=1):
     try:
         import pyfftw  # noqa: F401
     except ImportError:
@@ -61,7 +61,7 @@ def optional_bank(kernels):
     from ._native import numba
     if numba is not None:
         from ._fftw_native import optional_native_bank
-        native = optional_native_bank(kernels)
+        native = optional_native_bank(kernels, workers)
         if native is not None:
             return native
     return FFTBank(kernels)

@@ -4,6 +4,7 @@ No production LTE functions are imported. This is a synthetic central-six-RB
 FDD/normal-CP waveform, not a full eNodeB or a hardware acquisition.
 """
 from pathlib import Path
+from functools import lru_cache
 import binascii
 
 import numpy as np
@@ -23,10 +24,25 @@ def gold(initial, length):
     return np.array(values)
 
 
-def fixture(index=4, ports=1):
+@lru_cache(maxsize=64)
+def _grid_gold(initial, length):
+    values = gold(initial, length)
+    values.flags.writeable = False
+    return values
+
+
+@lru_cache(maxsize=1)
+def _fixture_arrays():
     with np.load(PATH, allow_pickle=False) as data:
-        row = 3*index+(1, 2, 4).index(ports)
-        return data["bits"][row, :24].copy(), data["matched"][row].copy()
+        bits, matched = data['bits'], data['matched']
+    bits.flags.writeable = matched.flags.writeable = False
+    return bits, matched
+
+
+def fixture(index=4, ports=1):
+    row = 3*index+(1, 2, 4).index(ports)
+    bits, matched = _fixture_arrays()
+    return bits[row, :24].copy(), matched[row].copy()
 
 
 def encode_payload(payload, ports):
@@ -64,7 +80,7 @@ def frame_fixture(index, ports, frame, first_quarter=0):
 
 def slot_grids(pci, ports, *, index=4, quarter=0, frame=0, first_quarter=0):
     payload, code = frame_fixture(index, ports, frame, first_quarter)
-    scrambled = (code.astype(int)+gold(pci, 1920)) % 2
+    scrambled = (code.astype(int)+_grid_gold(pci, 1920)) % 2
     q = scrambled[480*quarter:480*(quarter+1)].reshape(240, 2)
     symbols = ((1-2*q[:, 0])+1j*(1-2*q[:, 1]))/np.sqrt(2)
     transmitted = np.zeros((ports, 240), complex)
@@ -86,7 +102,7 @@ def slot_grids(pci, ports, *, index=4, quarter=0, frame=0, first_quarter=0):
         for l in ((0, 4) if port < 2 else (1,)):
             v = ((0 if l == 0 else 3) if port == 0 else
                  (3 if l == 0 else 0) if port == 1 else (3 if port == 2 else 0))
-            c = gold(1024*(7*2+l+1)*(2*pci+1)+2*pci+1, 440)
+            c = _grid_gold(1024*(7*2+l+1)*(2*pci+1)+2*pci+1, 440)
             for m in range(12):
                 k = 6*m+(v+pci) % 6
                 mprime = m+104

@@ -3,27 +3,31 @@ import argparse
 import collections
 import json
 import math
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 from signal_processing.core import StreamInfo
-from signal_processing.runtime import SourceRunner,ProcessSourceRunner,ReplayFileFactory
+from signal_processing.runtime import ProcessSourceRunner, ReplayFileFactory, SourceRunner
+from signal_processing.runtime._latency import LatencyHistogram
 from signal_processing.sources import RecordedFileIQSource, ReplayIQSource, SourceMetadata
 
 
 def _main(argv=None, *, scheduling, reservation):
     import numpy as np
-    from .receiver import LTESynchronizer
-    from .config import LTESyncConfig
+
     from .broadcast import LTEBroadcastReceiver
+    from .config import LTESyncConfig
     from .mib import LTEBroadcastBatch
+    from .receiver import LTESynchronizer
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True, help="Little-endian complex64 IQ")
     parser.add_argument("--sample-rate", type=float, choices=(1920000., 2000000.), default=2000000.)
     parser.add_argument("--center-frequency", type=float)
     parser.add_argument("--block-size", type=int, default=16384)
-    parser.add_argument('--file-backend',choices=('buffered','mmap'),default='buffered')
+    parser.add_argument('--file-backend',choices=('buffered','mmap','prefetch'),default='buffered')
+    parser.add_argument('--repeat-input', type=int, default=1,
+                        help='Repeat a short recording from RAM during scheduled process replay')
     parser.add_argument("--origin", type=int, default=0)
     parser.add_argument("--scheduled", action="store_true", help="Independent paced acquisition; otherwise lossless offline replay")
     parser.add_argument("--require-lock", action="store_true")
@@ -35,6 +39,9 @@ def _main(argv=None, *, scheduling, reservation):
     parser.add_argument('--source-backend',choices=('process','thread'),default='process',
                         help='Scheduled acquisition: bounded spawn process (default) or thread compatibility')
     parser.add_argument('--sync-backend',choices=('auto','numpy','numba'),default='auto')
+    parser.add_argument('--blind-search',choices=('default','srsran'),default='default')
+    parser.add_argument('--fft-workers', type=int, choices=range(1, 5),
+                        help='Correlation workers (default 2 for scheduled 2 MS/s, otherwise 1)')
     parser.add_argument('--dsp-cpus',type=int,nargs='+')
     parser.add_argument('--source-cpus',type=int,nargs='+')
     parser.add_argument('--cpu-qos',choices=('performance','system'),default='performance',
@@ -44,18 +51,28 @@ def _main(argv=None, *, scheduling, reservation):
     parser.add_argument('--dsp-scheduling',choices=('priority','mmcss'),default='priority',
                         help='DSP uses process priority by default; optional MMCSS has a CPU quota')
     parser.add_argument('--dsp-wait',choices=('spin','block'),default=None,
-                        help='Enforced performance acquisition defaults to spin on the reserved DSP core; block reduces idle CPU use')
+                        help='Blocking semaphore waits by default; spin is an explicit reserved-core experiment')
     parser.add_argument('--dsp-smt',choices=('reserve','shared'),default='reserve',
                         help='Spin mode reserves the selected core\'s SMT sibling; shared uses less CPU')
     parser.add_argument('--decode-cadence',choices=('every_frame','bch_block'),default='every_frame')
     parser.add_argument('--max-latency-ms',type=float,
                         help='With --scheduled, enforce maximum block-availability to result-publication latency')
+    parser.add_argument('--p99-latency-ms',type=float,default=50.,
+                        help='Whole-run p99 bound, enforced together with --max-latency-ms (default: 50)')
     args = parser.parse_args(argv)
+    if args.fft_workers is None:
+        args.fft_workers = 2 if args.scheduled and args.sample_rate == 2_000_000. else 1
+    if args.blind_search == 'srsran' and (args.profile != 'low_snr' or args.sync_backend == 'numpy'):
+        parser.error('--blind-search srsran requires --profile low_snr and Numba')
     if args.dsp_wait is None:
-        args.dsp_wait = ('spin' if args.scheduled and args.enforce_acquisition
-                         and args.cpu_qos == 'performance' and args.source_backend == 'process' else 'block')
+        args.dsp_wait = 'block'
     if args.dsp_wait == 'spin' and (not args.scheduled or args.source_backend != 'process'):
         parser.error('--dsp-wait spin requires scheduled process acquisition')
+    if args.repeat_input < 1 or (args.repeat_input > 1 and
+                                 (not args.scheduled or args.source_backend != 'process')):
+        parser.error('--repeat-input requires a positive count and scheduled process replay')
+    if args.file_backend == 'prefetch' and (not args.scheduled or args.source_backend != 'process'):
+        parser.error('--file-backend prefetch requires scheduled process replay')
     if args.priority_class is None:
         args.priority_class = ("high" if sys.platform == "win32" and args.scheduled
                                and args.enforce_acquisition and args.source_backend == "process" else "normal")
@@ -76,23 +93,31 @@ def _main(argv=None, *, scheduling, reservation):
         parser.error("Invalid bounded block size/origin")
     if args.max_latency_ms is not None and (not args.scheduled or not math.isfinite(args.max_latency_ms) or args.max_latency_ms<=0):
         parser.error('--max-latency-ms requires scheduled input and a finite positive bound')
+    if not math.isfinite(args.p99_latency_ms) or args.p99_latency_ms <= 0:
+        parser.error('--p99-latency-ms must be finite and positive')
     stream = StreamInfo("lte-recording", str(args.input.resolve()), args.sample_rate, args.center_frequency)
     config = LTESyncConfig.low_snr(args.sample_rate) if args.profile == "low_snr" else LTESyncConfig(input_sample_rate_hz=args.sample_rate)
-    receiver = (LTEBroadcastReceiver(stream,config,sync_backend=args.sync_backend,decode_cadence=args.decode_cadence)
-                if args.decode_mib or args.require_mib else LTESynchronizer(stream,config,sync_backend=args.sync_backend))
+    receiver = (LTEBroadcastReceiver(stream, config, sync_backend=args.sync_backend,
+                    fft_workers=args.fft_workers, decode_cadence=args.decode_cadence,
+                    blind_prefilter=None if args.blind_search == 'default' else args.blind_search)
+                if args.decode_mib or args.require_mib else LTESynchronizer(
+                    stream, config, sync_backend=args.sync_backend, fft_workers=args.fft_workers,
+                    blind_prefilter=None if args.blind_search == 'default' else args.blind_search))
     recording = RecordedFileIQSource(args.input, stream, args.block_size, start_sample=args.origin,
-                                     read_backend=args.file_backend)
+                                     read_backend='buffered' if args.file_backend == 'prefetch' else args.file_backend)
     replay = ReplayIQSource(recording, scheduled=args.scheduled, lateness_budget_s=.01,
                             metadata=SourceMetadata(), owns_source=True)
     runner = SourceRunner(replay, max_block_samples=args.block_size) if args.scheduled else None
     if args.scheduled and args.source_backend=='process':
         runner=ProcessSourceRunner(ReplayFileFactory(str(args.input.resolve()),stream,args.block_size,
-            True,.01,args.origin,read_backend=args.file_backend),stream,capacity=16,max_block_samples=args.block_size,
+            True,.01,args.origin,read_backend=args.file_backend,repetitions=args.repeat_input),
+            stream,capacity=16,max_block_samples=args.block_size,
             performance_qos=scheduling['requested'],acquisition_cpus=args.source_cpus)
     observations = confirmed = processed = 0
     mib_count = 0
     error = None
     latency=collections.deque(maxlen=4096)
+    latency_all = LatencyHistogram()
     maximum_latency=0.
     dsp_latency=collections.deque(maxlen=4096)
     maximum_dsp_latency=0.
@@ -100,7 +125,7 @@ def _main(argv=None, *, scheduling, reservation):
     slow_dsp_blocks = collections.deque(maxlen=32)
     import threading
     latency_lock = threading.Lock()
-    last_release = eof_tail_latency_ms = None
+    last_release = eof_tail_latency_ms = shutdown_tail_latency_ms = None
 
     def publish_mibs(results):
         nonlocal mib_count
@@ -124,6 +149,7 @@ def _main(argv=None, *, scheduling, reservation):
             delay=max(0.,(time.perf_counter_ns()-anchor)/1e6)
             with latency_lock:
                 latency.append(delay)
+                latency_all.observe(delay)
                 maximum_latency=max(maximum_latency,delay)
 
     def publication(item):
@@ -141,6 +167,7 @@ def _main(argv=None, *, scheduling, reservation):
         else:
             record_latency(anchor)
     from contextlib import ExitStack
+
     from signal_processing.runtime._performance import realtime_scope
     realtime_resources = ExitStack()
     realtime_policy = None
@@ -202,6 +229,8 @@ def _main(argv=None, *, scheduling, reservation):
                 processed += envelope.block.num_samples
         emit(receiver.flush(),None)
         publisher.finish()
+        if last_release is not None:
+            eof_tail_latency_ms = max(0.,(time.perf_counter_ns()-last_release)/1e6)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         # Real completed prefix results survive a later receiver exception.
@@ -239,23 +268,29 @@ def _main(argv=None, *, scheduling, reservation):
                         finally:
                             placement.nice(original_priority)
     if last_release is not None:
-        eof_tail_latency_ms = max(0.,(time.perf_counter_ns()-last_release)/1e6)
+        shutdown_tail_latency_ms = max(0.,(time.perf_counter_ns()-last_release)/1e6)
+    whole_p99 = latency_all.percentiles([99])[0] if latency_all.count else None
     replay_state = replay.snapshot()
     if isinstance(runner,ProcessSourceRunner):
         try:
             actual=runner.source_snapshot()
-            if actual is not None: replay_state=actual
+            if actual is not None:
+                replay_state=actual
         except Exception as exc:
             error=error or f'source accounting: {type(exc).__name__}: {exc}'
     runner_state = runner.snapshot() if runner else None
-    acquisition_passed = (error is None and replay_state.finished
-        and processed == replay_state.total_samples and replay_state.expired_samples == 0
+    host_accounting_passed = (error is None and replay_state.finished
+        and processed == replay_state.returned_samples
         and (runner_state is None or runner_state.accounting_balanced
              and runner_state.queue_dropped_samples == runner_state.outstanding_deliveries == 0))
+    acquisition_passed = (host_accounting_passed and processed == replay_state.total_samples
+                          and replay_state.expired_samples == 0)
     print(json.dumps({"type": "summary", "observations": observations, "confirmed": confirmed, "decoded_mibs": mib_count,
         "processed_samples": processed, "total_samples": replay_state.total_samples,
+        "source_delivered_samples": replay_state.returned_samples,
         "replay_expired_samples": replay_state.expired_samples,
         "queue_dropped_samples": runner_state.queue_dropped_samples if runner_state else 0,
+        "host_accounting_passed": host_accounting_passed,
         'source_backend':args.source_backend if args.scheduled else 'offline',
         'processing_cpus':args.dsp_cpus,'acquisition_cpus':args.source_cpus,
         'cpu_qos':args.cpu_qos,'performance_qos_applied':scheduling['applied'],
@@ -268,7 +303,8 @@ def _main(argv=None, *, scheduling, reservation):
         'priority_class':args.priority_class,
         'dsp_scheduling':args.dsp_scheduling,
         'dsp_wait':args.dsp_wait,
-        'file_backend':args.file_backend,
+        'file_backend':'memory' if args.repeat_input > 1 else args.file_backend,
+        'input_repetitions':args.repeat_input,
         'startup_gc_collected':startup_collected,
         'startup_gc_seconds':startup_collection_seconds,
         'execution':receiver.execution,
@@ -277,10 +313,14 @@ def _main(argv=None, *, scheduling, reservation):
         'maximum_dsp_latency_ms':maximum_dsp_latency if dsp_latency else None,
         'maximum_dsp_latency_block':maximum_dsp_latency_block,
         'slow_dsp_blocks':list(slow_dsp_blocks),
-        'latency_ms_p99':float(np.percentile(latency,99)) if latency else None,
+        'latency_ms_p99':whole_p99,
+        'latency_tail_ms_p99':float(np.percentile(latency,99)) if latency else None,
+        'latency_statistics':latency_all.snapshot(),
         'maximum_latency_ms':maximum_latency if latency else None,
         'eof_tail_latency_ms':eof_tail_latency_ms,
+        'shutdown_tail_latency_ms':shutdown_tail_latency_ms,
         'latency_passed':(bool(latency) and maximum_latency<args.max_latency_ms
+                          and whole_p99 <= args.p99_latency_ms
                           and eof_tail_latency_ms is not None and eof_tail_latency_ms<args.max_latency_ms
                           if args.max_latency_ms is not None else None),
         'latency_scope':'Block availability to completed ordered stdout publication, INCLUDING bounded writer wait and flush. RF integration/confirmation dwell is separate.',
@@ -291,6 +331,7 @@ def _main(argv=None, *, scheduling, reservation):
     if args.enforce_acquisition and not acquisition_passed:
         return 1
     if args.max_latency_ms is not None and (not acquisition_passed or not latency or maximum_latency>=args.max_latency_ms
+            or whole_p99 > args.p99_latency_ms
             or eof_tail_latency_ms is None or eof_tail_latency_ms>=args.max_latency_ms):
         return 1
     return 2 if (args.require_lock and confirmed == 0) or (args.require_mib and mib_count == 0) else 0
@@ -299,8 +340,8 @@ def _main(argv=None, *, scheduling, reservation):
 def main(argv=None):
     # Select policy before FFT/JIT planning too. The full parser below still
     # validates every option; the context restores policy even on parser exits.
-    from signal_processing.runtime._performance import performance_scope
     from signal_processing.runtime._core_reservation import core_reservation
+    from signal_processing.runtime._performance import performance_scope
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument('--cpu-qos',choices=('performance','system'),default='performance')
     selector.add_argument('--dsp-cpus',type=int,nargs='+')
@@ -311,8 +352,8 @@ def main(argv=None):
     selector.add_argument('--dsp-wait',choices=('spin','block'),default=None)
     selector.add_argument('--dsp-smt',choices=('reserve','shared'),default='reserve')
     options,_ = selector.parse_known_args(argv)
-    with performance_scope(options.cpu_qos == 'performance',prefer_fast_cpus=options.dsp_cpus is None and options.source_cpus is None) as scheduling:
-        spin = options.dsp_wait == 'spin' or options.dsp_wait is None and options.enforce_acquisition
+    with performance_scope(options.cpu_qos == 'performance',prefer_fast_cpus=options.dsp_cpus is None) as scheduling:
+        spin = options.dsp_wait == 'spin'
         enabled = (scheduling['applied'] and options.scheduled and options.source_backend == 'process'
                    and spin and options.dsp_smt == 'reserve')
         with core_reservation(scheduling['preferred_core_cpus'],enabled=enabled) as reservation:

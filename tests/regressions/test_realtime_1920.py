@@ -198,7 +198,7 @@ def test_public_adaptive_runner_accounts_for_real_capture_delivery(tmp_path, fai
 
 
 @pytest.mark.parametrize(
-    "rate,power,size", [(2e6, 1e-4, 16384), (1.92e6, float("nan"), 16384), (1.92e6, 1e-4, 0)]
+    "rate,power,size", [(2.4e6, 1e-4, 16384), (1.92e6, float("nan"), 16384), (1.92e6, 1e-4, 0)]
 )
 def test_adaptive_replay_rejects_invalid_configuration_before_input(rate, power, size):
     from signal_processing.runtime.adaptive_cli import run

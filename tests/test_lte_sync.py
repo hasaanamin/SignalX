@@ -47,11 +47,14 @@ def test_ofdm_symbol_matches_independent_direct_dft_sum():
 
 
 @pytest.mark.parametrize("partition", [1, 7, 25, 103, 4096])
-def test_rational_channel_is_partition_invariant_and_has_exact_sample_mapping(partition):
+@pytest.mark.parametrize("native", [False, True])
+def test_rational_channel_is_partition_invariant_and_has_exact_sample_mapping(partition, native):
+    if native:
+        pytest.importorskip('numba')
     rng = np.random.default_rng(2233)
     iq = (rng.normal(size=4099)+1j*rng.normal(size=4099)).astype(np.complex64)
     iq[0] = 1e8
-    channel = LTEChannel(2_000_000.)
+    channel = LTEChannel(2_000_000., native=native)
     expected = upfirdn(channel.taps, iq.astype(np.complex128), up=24, down=25)[:(len(iq)*24+24)//25]
     results = []
     for start in range(0, len(iq), partition):
@@ -67,7 +70,7 @@ def test_rational_channel_is_partition_invariant_and_has_exact_sample_mapping(pa
     up = np.zeros(len(small)*24, np.complex128)
     up[::24] = small
     direct = np.convolve(up, channel.taps)[::25][:(len(small)*24+24)//25]
-    other = LTEChannel(2_000_000.)
+    other = LTEChannel(2_000_000., native=native)
     np.testing.assert_allclose(other.process(small)[1], direct, rtol=1e-13, atol=1e-12)
 
 
