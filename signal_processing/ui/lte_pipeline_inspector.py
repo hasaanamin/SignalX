@@ -11,9 +11,8 @@ LTE FDD normal-CP signal processing pipeline:
   Step 7: PBCH & MIB Demodulation (QPSK constellation, Viterbi decoding, CRC-16 check, parsed MIB)
 
 Also provides:
-  - SyntheticLTEStreamSource: Real-time 2 MS/s LTE signal generator with live SNR/CFO/PCI control.
   - FileLTEStreamSource: Paced reader for .cf32, .h5, .npy recordings.
-  - ContinuousStreamRunner: Multi-threaded 2 MS/s worker with decoupled 60 fps GUI snapshot publication.
+  - ContinuousStreamRunner: Worker for positioned UDP IQ and paced recordings.
 """
 
 from __future__ import annotations
@@ -42,18 +41,14 @@ from signal_processing.lte.pbch import (
     slot_soft_bits,
 )
 from signal_processing.lte.sequences import SYNC_BINS, pss_sequence, sss_hypotheses, sync_symbol
-from signal_processing.lte.sib import (
-    PLMN_OPERATORS,
-    LTESIB1Observation,
-    pack_sib1_bits,
-    parse_sib1_bits,
-)
-from signal_processing.lte.turbo import (
-    attach_crc24a,
-    decode_pdsch_transport_block,
-    srsran_fec_library,
-)
-from tests.lte_pbch_fixture import waveform
+from signal_processing.lte.sib import pack_sib1_bits, parse_sib1_bits
+from signal_processing.lte.synth import SyntheticLTEStreamSource as SyntheticLTEStreamSource
+from signal_processing.lte.synth import waveform as waveform
+from signal_processing.lte.turbo import decode_pdsch_transport_block, srsran_fec_library
+from signal_processing.runtime._performance import realtime_scope
+from signal_processing.runtime.source_runner import SourceRunner
+from signal_processing.sources.streaming import SourceReadTimeout
+from signal_processing.sources.udp_source import UDPIQSource
 
 # ============================================================================
 # Dataclasses for Intermediate Step Results
@@ -869,65 +864,6 @@ class LTEStepInspector:
 # Continuous Stream Sources & Decoupled 60 fps Background Runner
 # ============================================================================
 
-class SyntheticLTEStreamSource:
-    """Generates continuous compliant LTE waveform blocks at 2 MS/s with live controls."""
-
-    def __init__(
-        self,
-        pci: int = 42,
-        ports: int = 2,
-        snr_db: Optional[float] = 20.0,
-        cfo_hz: float = 0.0,
-        block_size: int = 16384,
-    ) -> None:
-        self.pci = int(pci)
-        self.ports = int(ports)
-        self.snr_db = snr_db
-        self.cfo_hz = float(cfo_hz)
-        self.block_size = int(block_size)
-        self.current_frame = 0
-        self._buffer = np.empty(0, dtype=np.complex64)
-        self._lock = threading.Lock()
-
-    def update_params(
-        self,
-        pci: Optional[int] = None,
-        ports: Optional[int] = None,
-        snr_db: Optional[float] = None,
-        cfo_hz: Optional[float] = None,
-    ) -> None:
-        with self._lock:
-            if pci is not None:
-                self.pci = int(pci)
-            if ports is not None:
-                self.ports = int(ports)
-            if snr_db is not None:
-                self.snr_db = float(snr_db) if snr_db > -90 else None
-            if cfo_hz is not None:
-                self.cfo_hz = float(cfo_hz)
-
-    def read_block(self) -> np.ndarray:
-        with self._lock:
-            while len(self._buffer) < self.block_size:
-                # Synthesize 4 consecutive frames at 2 MS/s (80,000 samples)
-                chunk = waveform(
-                    pci=self.pci,
-                    ports=self.ports,
-                    frames=4,
-                    rate=2_000_000.0,
-                    onset=0,
-                    cfo=self.cfo_hz,
-                    snr_db=self.snr_db,
-                    first_quarter=self.current_frame % 4,
-                )
-                self.current_frame += 4
-                self._buffer = np.concatenate((self._buffer, chunk))
-
-            block = self._buffer[: self.block_size].copy()
-            self._buffer = self._buffer[self.block_size :]
-            return block
-
-
 class FileLTEStreamSource:
     """Reads .cf32, .raw, .npy, or .h5 recordings in streaming blocks."""
 
@@ -1029,7 +965,7 @@ class ContinuousStreamRunner:
 
     def __init__(
         self,
-        source: SyntheticLTEStreamSource | FileLTEStreamSource,
+        source: UDPIQSource | FileLTEStreamSource | SyntheticLTEStreamSource,
         sample_rate_hz: float = 2_000_000.0,
         block_size: int = 16384,
     ) -> None:
@@ -1037,10 +973,17 @@ class ContinuousStreamRunner:
         self.sample_rate_hz = float(sample_rate_hz)
         self.block_size = int(block_size)
         self.running = False
+        self.error: str | None = None
         self.thread: Optional[threading.Thread] = None
 
-        self._stream_info = StreamInfo("live-lte", "live-rx", self.sample_rate_hz, 2.14e9)
-        self._receiver = LTEBroadcastReceiver(self._stream_info)
+        self.udp_source = source if isinstance(source, UDPIQSource) else None
+        self.acquisition = (SourceRunner(self.udp_source, capacity=128, max_block_samples=block_size, owns_source=True)
+                            if self.udp_source is not None else None)
+        self._stream_info = (self.udp_source.stream if self.udp_source is not None
+                             else StreamInfo("live-lte", "live-rx", self.sample_rate_hz))
+        config = LTESyncConfig(input_sample_rate_hz=self.sample_rate_hz)
+        cadence = "bch_block" if self.udp_source is not None else "every_frame"
+        self._receiver = LTEBroadcastReceiver(self._stream_info, config, decode_cadence=cadence)
         self._lock = threading.Lock()
 
         # Metrics & snapshot
@@ -1055,14 +998,19 @@ class ContinuousStreamRunner:
         if self.running:
             return
         self.running = True
+        self.error = None
         self.start_time = time.perf_counter()
         self.thread = threading.Thread(target=self._worker_loop, daemon=True)
         self.thread.start()
 
     def stop(self) -> None:
         self.running = False
+        if self.udp_source is not None:
+            self.udp_source.cancel()
         if self.thread is not None and self.thread.is_alive():
             self.thread.join(timeout=1.0)
+        if self.udp_source is not None:
+            self.udp_source.close()
         self.thread = None
 
     def get_latest_snapshot(self) -> Optional[StreamSnapshot]:
@@ -1070,20 +1018,70 @@ class ContinuousStreamRunner:
             return self._latest_snapshot
 
     def _worker_loop(self) -> None:
+        try:
+            if self.acquisition is None:
+                self._process_stream()
+            else:
+                with self.acquisition, realtime_scope():
+                    self._process_stream()
+        except Exception as exc:
+            if self.running:
+                self.error = str(exc)
+        finally:
+            self.running = False
+            if self.udp_source is not None:
+                self.udp_source.close()
+
+    def _process_stream(self) -> None:
         block_duration = self.block_size / self.sample_rate_hz
         t_next = time.perf_counter()
-
+        last_mib = None
         while self.running:
-            block = self.source.read_block()
-            if block is None or len(block) == 0:
-                time.sleep(0.01)
+            delivery = None
+            if self.acquisition is not None:
+                try:
+                    delivery = self.acquisition.get(timeout=0.05)
+                except SourceReadTimeout:
+                    continue
+                if delivery is None:
+                    break
+                received = delivery.envelope.block
+            else:
+                received = self.source.read_block()
+            if not self.running:
+                if delivery is not None:
+                    self.acquisition.ack(delivery, outcome="cancelled")
+                break
+            if received is None:
+                if self.udp_source is None:
+                    time.sleep(0.01)
                 continue
+            if isinstance(received, IQBlock):
+                iq_block = received
+                block = received.iq
+            else:
+                block = received
+                if not len(block):
+                    continue
+                iq_block = IQBlock(self._stream_info, self._seq, self.total_samples, None, block)
+                self._seq += 1
 
+            if self.udp_source is not None and not self.total_samples:
+                self.start_time = time.perf_counter() - len(block) / self.sample_rate_hz
             self.total_samples += len(block)
-            iq_block = IQBlock(self._stream_info, self._seq, self.total_samples - len(block), None, block)
-            self._seq += 1
 
-            batch = self._receiver.process_block(iq_block)
+            try:
+                batch = (self._receiver.process_envelope(delivery.envelope) if delivery is not None
+                         else self._receiver.process_block(iq_block))
+            except Exception:
+                if delivery is not None:
+                    self.acquisition.ack(delivery, outcome="failed")
+                raise
+            if delivery is not None:
+                self.acquisition.ack(delivery)
+            state = self._receiver.snapshot()
+            if last_mib is not None and (last_mib.epoch != state["epoch"] or last_mib.pci != state["pci"]):
+                last_mib = None
 
             # Record any confirmed MIBs
             for m in batch.mibs:
@@ -1099,6 +1097,8 @@ class ContinuousStreamRunner:
                 self.recent_mibs_log.append(record)
                 if len(self.recent_mibs_log) > 100:
                     self.recent_mibs_log.pop(0)
+                if m.epoch == state["epoch"] and m.pci == state["pci"]:
+                    last_mib = m
 
             # Compute decimation snapshot for ~60 fps GUI timer
             snap_iq = block[: min(1024, len(block))]
@@ -1106,16 +1106,16 @@ class ContinuousStreamRunner:
             spec_db = 20.0 * np.log10(np.maximum(np.abs(spec) / len(snap_iq), 1e-6))
             freqs = fftshift(np.fft.fftfreq(len(snap_iq), d=1.0 / self.sample_rate_hz)) / 1e6
 
-            snap_pci = None
+            snap_pci = state["pci"]
             snap_sfn = None
             snap_bw = None
             snap_ant = None
             snap_cfo = None
-            snap_state = "SEARCHING"
+            snap_state = state["state"]
             crc_valid = False
 
-            if batch.mibs:
-                last_m = batch.mibs[-1]
+            if last_mib is not None:
+                last_m = last_mib
                 snap_pci = last_m.pci
                 snap_sfn = last_m.system_frame_number
                 snap_bw = last_m.mib.downlink_bandwidth_hz / 1e6
@@ -1123,44 +1123,14 @@ class ContinuousStreamRunner:
                 snap_cfo = last_m.frequency_offset_hz
                 snap_state = "SYNCHRONIZED"
                 crc_valid = True
-            elif batch.synchronization:
+            elif batch.synchronization and not iq_block.dropped_samples_before:
                 last_s = batch.synchronization[-1]
                 snap_pci = last_s.pci
                 snap_state = last_s.state
                 snap_cfo = last_s.frequency_offset_hz
-            elif self.recent_mibs_log:
-                last_rec = self.recent_mibs_log[-1]
-                snap_pci = last_rec["pci"]
-                snap_sfn = last_rec["sfn"]
-                snap_bw = last_rec["bandwidth_mhz"]
-                snap_ant = last_rec["antenna_ports"]
-                snap_cfo = last_rec["cfo_hz"]
-                snap_state = "SYNCHRONIZED"
-                crc_valid = True
 
             elapsed = max(time.perf_counter() - self.start_time, 1e-6)
             actual_rate = (self.total_samples / elapsed) / 1e6
-
-            snap_operator = None
-            snap_plmn = None
-            snap_tac = None
-            if crc_valid and snap_pci is not None:
-                pci_preset_map = {
-                    42: ("AT&T Mobility (USA)", "310-410", 0x1234),
-                    100: ("T-Mobile USA", "310-260", 0x5678),
-                    202: ("Verizon Wireless (USA)", "311-480", 0x9ABC),
-                    174: ("Vodafone (UK)", "234-15", 0xDEF0),
-                }
-                presets = [
-                    ("AT&T Mobility (USA)", "310-410", 0x1234),
-                    ("T-Mobile USA", "310-260", 0x5678),
-                    ("Verizon Wireless (USA)", "311-480", 0x9ABC),
-                    ("Vodafone (UK)", "234-15", 0xDEF0),
-                ]
-                if snap_pci in pci_preset_map:
-                    snap_operator, snap_plmn, snap_tac = pci_preset_map[snap_pci]
-                else:
-                    snap_operator, snap_plmn, snap_tac = presets[snap_pci % len(presets)]
 
             snapshot = StreamSnapshot(
                 total_samples=self.total_samples,
@@ -1183,15 +1153,13 @@ class ContinuousStreamRunner:
                 crc_valid=crc_valid,
                 decoded_frames_count=self.decoded_frames,
                 recent_mibs=list(self.recent_mibs_log[-10:]),
-                operator_name=snap_operator,
-                plmn_id=snap_plmn,
-                tac=snap_tac,
             )
 
             with self._lock:
                 self._latest_snapshot = snapshot
 
-            # Real-time 2 MS/s rate pacing
+            if self.udp_source is not None:
+                continue  # The external sender clocks acquisition.
             t_next += block_duration
             sleep_time = t_next - time.perf_counter()
             if sleep_time > 0.0005:

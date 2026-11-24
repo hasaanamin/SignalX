@@ -175,6 +175,57 @@ run_lte_ui.bat
 python -m signal_processing.ui.lte_app
 ```
 
+#### Wideband channel selection
+
+Open **Wideband** in `run_signalx_demo.bat`. The **Simultaneous-signal demo**
+shows BPSK, QPSK, and LTE together in a 5 MS/s capture. You can also open a
+`.cf32` or `.npy` recording or start a live Pluto receive session.
+
+Click the waterfall to select a time and frequency. Drag the shaded band edges
+on the spectrum, then click **Analyze selected channel**. The receiver shifts
+and filters that band before resampling it. Select 220–500 kHz around a
+standalone signal for modulation classification, or 1.20–1.80 MHz around an LTE
+carrier center for synchronization and CRC-verified PBCH/MIB decoding. The live
+view freezes for selection while acquisition continues in the background.
+
+The complex sample rate covers the full displayed span. The configured analog
+bandwidth and guard near the edges determine the usable span. The new wideband
+view supports selecting rates above 1.92 MS/s. Live throughput at those rates
+depends on the Pluto connection and host. Use separate selections for signals
+with disjoint spectra. Overlapping spectra within one selected channel remain
+mixed in the isolated IQ.
+
+#### Live UDP loopback
+
+Open **Live UDP / replay** from `run_signalx_demo.bat`, select **UDP IQ input**,
+and click **Start receiver**. The default listener is `127.0.0.1:5510` at
+2 MS/s. In a second PowerShell window, start the independent sender:
+
+```powershell
+.\run_lte_synth.bat
+# Or next time, with a different port and waveform settings:
+.\run_lte_synth.bat --port 5511 --pci 42 --snr-db 20 --cfo-hz 1000
+```
+
+Set the same destination port in the receiver before starting it. The sender
+runs until you press Ctrl+C. Its waveform contains PSS, SSS, and PBCH, and the
+receiver can verify the MIB CRC on the received IQ.
+
+The listener accepts one sender per run. It accepts raw little-endian complex64
+samples (interleaved float32 I and Q) or SignalX frames. A SignalX frame starts
+with the four ASCII bytes `SXU1` and a little-endian unsigned 64-bit first-sample
+offset, followed by the same IQ payload. Offsets let the receiver count missing
+samples and reset synchronization across a gap. Use `--raw` to test hardware-style
+datagrams without offsets, where UDP loss cannot be measured from the payload.
+The receiver displays network gaps and local processing queue drops separately.
+For a loaded demo PC, `--speed 0.25` slows delivery while keeping the LTE IQ
+sample rate and receiver settings unchanged.
+
+For compatible hardware or a local hardware bridge, send to the configured port
+at 1.92 or 2 MS/s. If the sender is on another machine, use the receiving PC's
+IPv4 address as the destination and bind the listener to that local interface.
+An adapter is needed for other IQ encodings or packet formats.
+
 ### 7.3 Running the Complete Dataset UI
 ```bash
 # Windows Quick Launch:
@@ -194,6 +245,29 @@ python benchmarks/verify_lte_install.py
 ```
 
 ---
+
+### 7.5 Classifying a Recorded Waveform
+
+Use `rf-classify` to inspect a positioned `.npy` or little-endian `.cf32` IQ
+observation. The standalone profile uses a trained checkpoint and requires
+8.192 ms of contiguous IQ. At 1.92 or 2 MS/s, `--profile auto` checks for LTE
+when the observation is at least 80 ms. Repeated, timing-consistent PSS/SSS
+matches establish the LTE classification and enable PBCH decoding for the
+selected cell. The result includes an `lte_mib` only when BCH CRC validation
+succeeds. Supply `--model` to enable standalone classification in auto mode.
+
+```powershell
+rf-classify --input data/lte_samples/f1860_s1.92_1s_strong.cf32 --sample-rate 1920000 --profile lte
+rf-classify --input capture.cf32 --sample-rate 1920000 --profile auto --model output/waveform_classifier/positive_snr_release/model.joblib
+```
+
+Install the `classification` extra for standalone model inference. Use only a
+trusted local checkpoint. The decision includes `demodulation_route` when a
+receiver can be selected. The capture API accepts immutable `SignalEvent`
+objects. See the [classification plan](MODULATION_INTEGRATION_PLAN.md) for the
+qualification criteria and capture profile, and the
+[evaluation report](MODULATION_INTEGRATION_RESULTS.md) for the tested SNR
+levels and approved routes.
 
 ## 8. Requirements Traceability Matrix
 

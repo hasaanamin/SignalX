@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
     QApplication,
@@ -38,7 +39,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QSlider,
+    QSpinBox,
     QSplitter,
     QStyleFactory,
     QTableWidget,
@@ -48,14 +49,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from signal_processing.lte.synth import waveform
+from signal_processing.sources.udp_source import DEFAULT_UDP_HOST, DEFAULT_UDP_PORT, UDPIQSource
 from signal_processing.ui.lte_pipeline_inspector import (
     ContinuousStreamRunner,
     FileLTEStreamSource,
     LTEStepInspector,
     PipelineInspectionResult,
     StreamSnapshot,
-    SyntheticLTEStreamSource,
-    waveform,
 )
 
 # Configure pyqtgraph for dark aesthetics & performance
@@ -221,7 +222,7 @@ QDialog {
     background-color: #0b0f14;
     color: #f8fafc;
 }
-QLineEdit {
+QLineEdit, QSpinBox {
     background-color: #16202c;
     border: 1px solid #334155;
     border-radius: 6px;
@@ -230,7 +231,7 @@ QLineEdit {
     font-size: 13px;
     font-weight: 600;
 }
-QLineEdit:focus {
+QLineEdit:focus, QSpinBox:focus {
     border: 1px solid #00e5ff;
     background-color: #1a2737;
 }
@@ -275,7 +276,6 @@ def build_decoded_protocol_dict(res: Optional[PipelineInspectionResult]) -> Dict
     s3 = res.step3
     s4 = res.step4
     s5 = res.step5
-    s6 = res.step6
     s7 = res.step7
     s8 = res.step8
 
@@ -468,7 +468,7 @@ class LTEStudioApp(QMainWindow):
         self.active_step_index = 0
 
         self.stream_runner: Optional[ContinuousStreamRunner] = None
-        self.synthetic_source = SyntheticLTEStreamSource(pci=42, ports=2, snr_db=20.0, cfo_hz=0.0)
+        self._last_live_snapshot: StreamSnapshot | None = None
 
         # UI Setup
         self._init_ui()
@@ -504,7 +504,7 @@ class LTEStudioApp(QMainWindow):
 
         self.tabs.addTab(self.tab_step_inspector, "Step-by-Step Inspector (Single Snapshot)")
         self.tabs.addTab(self.tab_decoded_protocol, "Decoded Protocol Data (JSON & Summary)")
-        self.tabs.addTab(self.tab_continuous_stream, "Continuous Live Stream (2 MS/s @ 60 FPS)")
+        self.tabs.addTab(self.tab_continuous_stream, "Live UDP / File Replay")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         main_layout.addWidget(self.tabs, stretch=1)
@@ -518,7 +518,7 @@ class LTEStudioApp(QMainWindow):
         title_layout = QVBoxLayout()
         title = QLabel("SIGNALX LTE DSP & PROTOCOL STUDIO")
         title.setStyleSheet("color: #00e5ff; font-weight: 800; font-size: 15px; letter-spacing: 1px;")
-        sub = QLabel("FDD Normal-CP Receiver Pipeline | 2.0 MS/s Input -> 1.92 MS/s Processing")
+        sub = QLabel("FDD Normal-CP Receiver · 1.92 or 2.00 MS/s input")
         sub.setStyleSheet("color: #64748b; font-size: 11px;")
         title_layout.addWidget(title)
         title_layout.addWidget(sub)
@@ -1483,7 +1483,7 @@ class LTEStudioApp(QMainWindow):
         # Source Selection
         ctrl_layout.addWidget(QLabel("Stream Source:"))
         self.cb_source = QComboBox()
-        self.cb_source.addItems(["Real-Time Synthetic LTE Generator (2 MS/s)", "File Replay Stream (.cf32 / .h5)"])
+        self.cb_source.addItems(["UDP IQ input", "File replay"])
         self.cb_source.currentIndexChanged.connect(self._on_source_type_changed)
         ctrl_layout.addWidget(self.cb_source)
 
@@ -1493,56 +1493,59 @@ class LTEStudioApp(QMainWindow):
         ctrl_layout.addWidget(self.btn_select_file)
 
         self.selected_stream_file_path: Optional[Path] = None
+        self.udp_controls = QWidget()
+        udp_layout = QHBoxLayout(self.udp_controls)
+        udp_layout.setContentsMargins(0, 0, 0, 0)
+        self.udp_host = QLineEdit(DEFAULT_UDP_HOST)
+        self.udp_host.setAccessibleName("UDP listen address")
+        self.udp_host.setMaximumWidth(135)
+        self.udp_port = QSpinBox()
+        self.udp_port.setAccessibleName("UDP listen port")
+        self.udp_port.setRange(1, 65_535)
+        self.udp_port.setValue(DEFAULT_UDP_PORT)
+        udp_layout.addWidget(QLabel("Listen on"))
+        udp_layout.addWidget(self.udp_host)
+        udp_layout.addWidget(QLabel("Port"))
+        udp_layout.addWidget(self.udp_port)
+        ctrl_layout.addWidget(self.udp_controls)
 
-        ctrl_layout.addSpacing(16)
+        self.stream_rate = QComboBox()
+        self.stream_rate.setAccessibleName("Input sample rate")
+        self.stream_rate.addItem("2 MS/s", 2_000_000)
+        self.stream_rate.addItem("1.92 MS/s", 1_920_000)
+        ctrl_layout.addWidget(self.stream_rate)
 
-        # Action Buttons
-        self.btn_stream_start = QPushButton("▶ Start 2 MS/s Stream")
+        self.btn_stream_start = QPushButton("▶ Start receiver")
         self.btn_stream_start.setProperty("class", "btn-success")
         self.btn_stream_start.clicked.connect(self._on_toggle_stream)
         ctrl_layout.addWidget(self.btn_stream_start)
 
         ctrl_layout.addStretch()
 
-        # Live Sliders (SNR & CFO)
-        ctrl_layout.addWidget(QLabel("Live SNR:"))
-        self.slider_snr = QSlider(Qt.Orientation.Horizontal)
-        self.slider_snr.setRange(-5, 35)
-        self.slider_snr.setValue(20)
-        self.slider_snr.setFixedWidth(100)
-        self.slider_snr.valueChanged.connect(self._on_live_slider_changed)
-        ctrl_layout.addWidget(self.slider_snr)
-        self.lbl_snr_val = QLabel("20 dB")
-        self.lbl_snr_val.setFixedWidth(45)
-        ctrl_layout.addWidget(self.lbl_snr_val)
-
-        ctrl_layout.addWidget(QLabel("Live CFO:"))
-        self.slider_cfo = QSlider(Qt.Orientation.Horizontal)
-        self.slider_cfo.setRange(-40, 40)
-        self.slider_cfo.setValue(0)
-        self.slider_cfo.setFixedWidth(100)
-        self.slider_cfo.valueChanged.connect(self._on_live_slider_changed)
-        ctrl_layout.addWidget(self.slider_cfo)
-        self.lbl_cfo_val = QLabel("0 kHz")
-        self.lbl_cfo_val.setFixedWidth(50)
-        ctrl_layout.addWidget(self.lbl_cfo_val)
-
         layout.addWidget(ctrl_bar)
+        self.lbl_transport = QLabel()
+        self.lbl_transport.setWordWrap(True)
+        self.lbl_transport.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.lbl_transport)
+        self._on_source_type_changed(self.cb_source.currentIndex())
 
         # 2. Main 2x2 Real-Time Visualizer Grid (PyQtGraph)
         grid_splitter = QSplitter(Qt.Orientation.Vertical)
 
         top_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.live_plot_spectrum = pg.PlotWidget(title="Live RF Spectrum (2.0 MS/s)")
+        self.live_plot_spectrum = pg.PlotWidget(title="RF Spectrum")
         self.live_plot_spectrum.showGrid(x=True, y=True, alpha=0.25)
         self.live_plot_spectrum.setLabel("bottom", "Frequency", units="MHz")
-        self.live_plot_spectrum.setLabel("left", "PSD", units="dBFS/Hz")
+        self.live_plot_spectrum.setLabel("left", "Level", units="dBFS")
         self.live_spec_curve = self.live_plot_spectrum.plot(pen=pg.mkPen("#00e5ff", width=1.5))
         top_splitter.addWidget(self.live_plot_spectrum)
 
         self.live_plot_waterfall = pg.PlotWidget(title="Live Spectral Waterfall")
-        self.live_waterfall_img = pg.ImageItem()
+        self.live_waterfall_img = pg.ImageItem(axisOrder="row-major")
+        self.live_waterfall_img.setColorMap(pg.colormap.get("inferno"))
         self.live_plot_waterfall.addItem(self.live_waterfall_img)
+        self.live_plot_waterfall.setLabel("bottom", "Frequency offset", units="MHz")
+        self.live_plot_waterfall.setLabel("left", "Display history")
         self.waterfall_buffer = np.zeros((100, 256), dtype=np.float32)
         top_splitter.addWidget(self.live_plot_waterfall)
         grid_splitter.addWidget(top_splitter)
@@ -1555,7 +1558,7 @@ class LTEStudioApp(QMainWindow):
         self.live_curve_q = self.live_plot_time.plot(pen=pg.mkPen("#fbbf24", width=1.5))
         bottom_splitter.addWidget(self.live_plot_time)
 
-        self.live_plot_constellation = pg.PlotWidget(title="Live Equalized PBCH Constellation (QPSK)")
+        self.live_plot_constellation = pg.PlotWidget(title="Input IQ Constellation")
         self.live_plot_constellation.showGrid(x=True, y=True, alpha=0.25)
         self.live_plot_constellation.setLabel("bottom", "In-Phase")
         self.live_plot_constellation.setLabel("left", "Quadrature")
@@ -1583,10 +1586,16 @@ class LTEStudioApp(QMainWindow):
         return tab
 
     def _on_source_type_changed(self, index: int):
-        isFile = (index == 1)
-        self.btn_select_file.setVisible(isFile)
-        if self.stream_runner is not None and self.stream_runner.running:
+        is_file = index == 1
+        self.btn_select_file.setVisible(is_file)
+        self.udp_controls.setVisible(not is_file)
+        if self.stream_runner is not None:
             self._stop_stream()
+        self.btn_stream_start.setText("▶ Start replay" if is_file else "▶ Start receiver")
+        self.lbl_transport.setText(
+            "Choose an IQ recording and its sample rate." if is_file else
+            "UDP IQ input · Start the receiver, then run run_lte_synth.bat in a separate terminal."
+        )
 
     def _on_select_stream_file(self):
         default_dir = Path.cwd() / "data" / "lte_samples"
@@ -1601,40 +1610,50 @@ class LTEStudioApp(QMainWindow):
             self.selected_stream_file_path = Path(path)
             self.btn_select_file.setText(f"File: {self.selected_stream_file_path.name}")
 
-    def _on_live_slider_changed(self):
-        snr = float(self.slider_snr.value())
-        cfo = float(self.slider_cfo.value()) * 1000.0  # kHz to Hz
-        self.lbl_snr_val.setText(f"{snr:.0f} dB")
-        self.lbl_cfo_val.setText(f"{cfo/1e3:+.0f} kHz")
-        self.synthetic_source.update_params(snr_db=snr, cfo_hz=cfo)
-
     def _on_toggle_stream(self):
-        if self.stream_runner is None or not self.stream_runner.running:
+        if self.stream_runner is None:
             self._start_stream()
         else:
             self._stop_stream()
 
     def _start_stream(self):
         is_file = (self.cb_source.currentIndex() == 1)
-        if is_file:
-            if self.selected_stream_file_path is None or not self.selected_stream_file_path.exists():
-                QMessageBox.warning(self, "No File Selected", "Please select an IQ recording file to stream.")
-                return
-            source = FileLTEStreamSource(
-                self.selected_stream_file_path, sample_rate_hz=2_000_000.0, block_size=16384, loop=True
-            )
-        else:
-            source = self.synthetic_source
+        rate = self.stream_rate.currentData()
+        source = None
+        try:
+            if is_file:
+                if self.selected_stream_file_path is None or not self.selected_stream_file_path.is_file():
+                    raise ValueError("Choose an IQ recording to replay.")
+                source = FileLTEStreamSource(self.selected_stream_file_path, sample_rate_hz=rate, loop=True)
+            else:
+                source = UDPIQSource(self.udp_host.text().strip(), self.udp_port.value(), sample_rate_hz=rate)
+            self.stream_runner = ContinuousStreamRunner(source, sample_rate_hz=rate)
+        except (OSError, ValueError, RuntimeError) as exc:
+            if isinstance(source, UDPIQSource):
+                source.close()
+            self.lbl_transport.setText(f"Could not start the stream. {exc}")
+            return
 
-        self.stream_runner = ContinuousStreamRunner(source, sample_rate_hz=2_000_000.0, block_size=16384)
+        self._last_live_snapshot = None
+        self.waterfall_buffer.fill(-120)
+        self.live_waterfall_img.setImage(self.waterfall_buffer, autoLevels=False, levels=(-100, -20))
+        self.live_waterfall_img.setRect(QRectF(-rate / 2e6, 0.0, rate / 1e6, len(self.waterfall_buffer)))
+        for curve in (self.live_spec_curve, self.live_curve_i, self.live_curve_q, self.live_const_scatter):
+            curve.setData([], [])
+        self.table_mibs.setRowCount(0)
+        self._update_live_kpis(None)
+        for control in (self.cb_source, self.udp_controls, self.btn_select_file, self.stream_rate):
+            control.setEnabled(False)
         self.stream_runner.start()
         self.live_timer.start()
 
         self.btn_stream_start.setText("⏹ Stop Stream")
         self.btn_stream_start.setProperty("class", "btn-danger")
         self.btn_stream_start.setStyle(self.btn_stream_start.style())
-        self.lbl_status.setText("STATUS: STREAMING (2 MS/s)")
+        self.lbl_status.setText("STATUS: REPLAYING" if is_file else "STATUS: WAITING FOR UDP")
         self.lbl_status.setStyleSheet("background: #065f46; color: #34d399; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 11px;")
+        if is_file:
+            self.lbl_transport.setText(f"Replaying {self.selected_stream_file_path.name}")
 
     def _stop_stream(self):
         self.live_timer.stop()
@@ -1642,48 +1661,55 @@ class LTEStudioApp(QMainWindow):
             self.stream_runner.stop()
             self.stream_runner = None
 
-        self.btn_stream_start.setText("▶ Start 2 MS/s Stream")
+        for control in (self.cb_source, self.udp_controls, self.btn_select_file, self.stream_rate):
+            control.setEnabled(True)
+        self.btn_stream_start.setText("▶ Start replay" if self.cb_source.currentIndex() == 1 else "▶ Start receiver")
         self.btn_stream_start.setProperty("class", "btn-success")
         self.btn_stream_start.setStyle(self.btn_stream_start.style())
         self.lbl_status.setText("STATUS: STOPPED")
+        self.lbl_transport.setText("Stream stopped.")
         self.lbl_status.setStyleSheet("background: #1e293b; color: #fbbf24; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 11px;")
 
     def _on_live_frame_tick(self):
         """Executed at ~60 Hz to refresh GUI without overloading CPU."""
-        if self.stream_runner is None:
+        runner = self.stream_runner
+        if runner is None:
             return
-
-        snap: Optional[StreamSnapshot] = self.stream_runner.get_latest_snapshot()
-        if snap is None:
+        if runner.error is not None:
+            error = runner.error
+            self._stop_stream()
+            self.lbl_status.setText("STATUS: INPUT ERROR")
+            self.lbl_transport.setText(error)
             return
-
-        # Update telemetry
-        self.lbl_rate.setText(f"RATE: {snap.actual_rate_msps:.3f} MS/s (Target: 2.000)")
-        self.lbl_fps.setText("GUI: ~60 FPS")
-
-        # Update KPIs
-        if snap.pci is not None:
-            self.kpi_pci.set_data(str(snap.pci), color="#00e5ff")
-        if snap.sfn is not None:
-            self.kpi_sfn.set_data(str(snap.sfn), color="#ffffff")
-        if snap.bandwidth_mhz is not None:
-            self.kpi_bw.set_data(f"{snap.bandwidth_mhz:.1f} MHz", color="#38bdf8")
-        if snap.antenna_ports is not None:
-            self.kpi_ant.set_data(f"{snap.antenna_ports} Tx", color="#c084fc")
-        if snap.cfo_hz is not None:
-            self.kpi_cfo.set_data(f"{snap.cfo_hz:+.1f} Hz", color="#fbbf24")
-
-        self.kpi_sync.set_data(snap.sync_state, color="#4ade80" if snap.sync_state == "SYNCHRONIZED" else "#fbbf24")
-        self.kpi_crc.set_data("PASS" if snap.crc_valid else "WAITING", color="#4ade80" if snap.crc_valid else "#fbbf24")
-        if hasattr(self, "kpi_operator") and snap.crc_valid:
-            if getattr(snap, "operator_name", None):
-                self.kpi_operator.set_data(
-                    snap.operator_name,
-                    f"PLMN: {snap.plmn_id} | TAC: {snap.tac}",
-                    color="#38bdf8",
-                )
-            else:
-                self.kpi_operator.set_data("LTE Base Station", "MIB Decoded", color="#38bdf8")
+        if runner.udp_source is not None:
+            source = runner.udp_source
+            peer, mode, last_packet, lost = source.status
+            host, port = source.address
+            prefix = f"UDP {host}:{port}"
+            if peer is None:
+                self.lbl_transport.setText(prefix + " · Waiting for IQ. Start the external sender.")
+                return
+            if time.monotonic() - last_packet > 1:
+                self.lbl_status.setText("STATUS: UDP IDLE")
+                self.lbl_transport.setText(prefix + " · No recent samples.")
+                self.lbl_rate.setText("RATE: Waiting for IQ")
+                self._update_live_kpis(None)
+                return
+            self.lbl_status.setText("STATUS: RECEIVING UDP")
+            wire_loss = f"{lost:,} missing on wire" if mode == "SignalX IQ" else "Raw IQ · no sequence information"
+            counters = runner.acquisition.snapshot()
+            self.lbl_transport.setText(
+                f"{prefix} ← {peer[0]}:{peer[1]} · {counters.read_samples:,} received"
+                f" · {wire_loss} · {counters.queue_dropped_samples:,} queue drops"
+            )
+        snap = runner.get_latest_snapshot()
+        if snap is None or snap is self._last_live_snapshot:
+            return
+        previous = self._last_live_snapshot
+        self._last_live_snapshot = snap
+        self.lbl_rate.setText(f"RATE: {snap.actual_rate_msps:.3f} MS/s (Target: {snap.target_rate_msps:.3f})")
+        self.lbl_fps.setText("GUI: 60 Hz target")
+        self._update_live_kpis(snap)
 
         # Update Live Plots
         self.live_spec_curve.setData(snap.spectrum_freqs_mhz, snap.spectrum_dbfs)
@@ -1694,7 +1720,7 @@ class LTEStudioApp(QMainWindow):
             row = np.interp(np.linspace(0, len(snap.spectrum_dbfs) - 1, 256), np.arange(len(snap.spectrum_dbfs)), snap.spectrum_dbfs)
             self.waterfall_buffer = np.roll(self.waterfall_buffer, -1, axis=0)
             self.waterfall_buffer[-1] = row
-            self.live_waterfall_img.setImage(self.waterfall_buffer, autoLevels=True)
+            self.live_waterfall_img.setImage(self.waterfall_buffer, autoLevels=False)
 
         # Update Time Domain
         n_disp = min(512, len(snap.latest_block_iq))
@@ -1705,7 +1731,7 @@ class LTEStudioApp(QMainWindow):
         self.live_const_scatter.setData(snap.constellation_i, snap.constellation_q)
 
         # Update MIBs Table
-        if snap.recent_mibs:
+        if snap.recent_mibs and (previous is None or previous.decoded_frames_count != snap.decoded_frames_count):
             self.table_mibs.setRowCount(len(snap.recent_mibs))
             for row_idx, rec in enumerate(reversed(snap.recent_mibs)):
                 self.table_mibs.setItem(row_idx, 0, QTableWidgetItem(str(rec["timestamp"])))
@@ -1718,14 +1744,25 @@ class LTEStudioApp(QMainWindow):
                 crc_item.setForeground(QColor("#4ade80"))
                 self.table_mibs.setItem(row_idx, 6, crc_item)
 
+    def _update_live_kpis(self, snap: StreamSnapshot | None):
+        values = (
+            (self.kpi_pci, snap.pci if snap else None, "{}", "#00e5ff"),
+            (self.kpi_sfn, snap.sfn if snap else None, "{}", "#ffffff"),
+            (self.kpi_bw, snap.bandwidth_mhz if snap else None, "{:.1f} MHz", "#38bdf8"),
+            (self.kpi_ant, snap.antenna_ports if snap else None, "{} Tx", "#c084fc"),
+            (self.kpi_cfo, snap.cfo_hz if snap else None, "{:+.1f} Hz", "#fbbf24"),
+        )
+        for card, value, formatting, color in values:
+            card.set_data(formatting.format(value) if value is not None else "—", "", color=color)
+        state = snap.sync_state if snap else "WAITING"
+        self.kpi_sync.set_data(state, "", color="#4ade80" if state == "SYNCHRONIZED" else "#fbbf24")
+        crc = snap is not None and snap.crc_valid
+        self.kpi_crc.set_data("PASS" if crc else "WAITING", "", color="#4ade80" if crc else "#fbbf24")
+        self.kpi_operator.set_data("—", "SIB1 fixture in inspector", color="#64748b")
+
     def _on_tab_changed(self, index: int):
-        if index != 2:
-            # Switched away from Continuous Stream: pause stream if running
-            if self.stream_runner is not None and self.stream_runner.running:
-                self._stop_stream()
-        else:
-            # Switched to Continuous Stream
-            pass
+        if index != 2 and self.stream_runner is not None:
+            self._stop_stream()
 
     def closeEvent(self, event):
         self._stop_stream()
