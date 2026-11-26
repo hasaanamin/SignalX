@@ -6,13 +6,14 @@ from math import gcd
 import numpy as np
 from scipy.fft import fft, fftfreq, ifft, rfft, rfftfreq
 from scipy.ndimage import uniform_filter1d
-from scipy.signal import resample_poly
+from scipy.signal import find_peaks, resample_poly
 
 from .modulation import WindowQualityError
 
 LABELS = ("bpsk", "qpsk", "8psk", "16qam", "64qam", "2fsk", "gmsk")
 SAMPLE_RATE = 1_000_000
 WINDOW = 8192
+SYMBOL_RECOVERY_SAMPLES = 65536
 PROFILE = "single_carrier_1msps_8192_v2"
 _FREQ = fftfreq(WINDOW)
 _CLOCK_FREQ = rfftfreq(WINDOW * 4)
@@ -226,6 +227,7 @@ class SymbolPreview:
     symbols: np.ndarray
     carrier_offset_hz: float
     symbol_rate_baud: float
+    first_symbol_sample: float | None = None
 
 
 def _peak_refinement(spectrum, peak):
@@ -279,16 +281,39 @@ def _constellation_error(symbols, order, phase_reference, square_qam):
     return np.mean(np.abs(symbols - ideal)**2), np.unique(bins).size
 
 
-def symbol_preview(iq, sample_rate, modulation):
-    """Estimate carrier and clock for a PSK or 16-QAM display from observed IQ."""
-    settings = {
-        "bpsk": (2, 0., .35, .45, 2),
-        "qpsk": (4, np.pi / 4, .23, .39, 4),
-        "8psk": (8, 0., .18, .33, 8),
-        "16qam": (4, np.pi / 4, .12, .23, 12),
-    }
-    profile = settings.get(modulation)
-    prepared = _preview_baseband(iq, sample_rate) if profile else None
+def _qpsk_phase_consistent(symbols, fourfold_coherence):
+    # A residual carrier alias can move a BPSK twofold line away from DC.
+    unit = symbols / np.maximum(np.abs(symbols), .20)
+    taper = np.hanning(len(unit))
+    twofold = np.max(np.abs(fft(unit**2 * taper, n=2 * len(unit)))) / taper.sum()
+    return twofold <= max(.07, .60 * fourfold_coherence)
+
+
+def _weak_qpsk_lock(symbols, coherence):
+    # Low-SNR symbols can exceed the clean constellation error limit while
+    # still retaining the same fourfold phase in separated parts of the burst.
+    unit = symbols / np.maximum(np.abs(symbols), .20)
+    halves = np.array_split(unit, 2)
+    # The ideal diagonal QPSK constellation has a negative real fourth moment.
+    if not all(-np.mean(half**4).real >= .065 and abs(np.mean(half**2)) <= .045 for half in halves):
+        return False
+    if not _qpsk_phase_consistent(symbols, coherence):
+        return False
+    from .qam_likelihood import qpsk_lattice_supported
+
+    return qpsk_lattice_supported(symbols)
+
+
+_SYMBOL_PREVIEWS = {
+    "bpsk": (2, 0., .35, .45, 2),
+    "qpsk": (4, np.pi / 4, .23, .39, 4),
+    "8psk": (8, 0., .18, .33, 8),
+    "16qam": (4, np.pi / 4, .12, .23, 12),
+}
+
+
+def _legacy_symbol_preview(iq, sample_rate, modulation, profile):
+    prepared = _preview_baseband(iq, sample_rate)
     if prepared is None:
         return None
     band, center = prepared
@@ -315,9 +340,102 @@ def symbol_preview(iq, sample_rate, modulation):
                 continue
             error, states = _constellation_error(symbols, order, phase_reference, square_qam)
             if error < best_error and states >= minimum_states:
+                if modulation == "qpsk" and not _qpsk_phase_consistent(symbols, coherence):
+                    continue
                 best_error = error
                 best = SymbolPreview(symbols, (center + frequency * rate) * SAMPLE_RATE, rate * SAMPLE_RATE)
     return best
+
+
+def _native_symbol_preview(iq, sample_rate, modulation, profile):
+    """Recover clocks and symbols at the capture rate when the legacy band is too narrow."""
+    iq = np.asarray(iq)
+    if (iq.ndim != 1 or len(iq) < 4096 or not np.iscomplexobj(iq)
+            or not isinstance(sample_rate, (int, float, np.integer, np.floating))
+            or not np.isfinite(sample_rate) or sample_rate <= 0):
+        return None
+    raw = iq[:SYMBOL_RECOVERY_SAMPLES].astype(np.complex128)
+    if not np.isfinite(raw).all():
+        return None
+    raw -= raw.mean()
+    scale = np.sqrt(np.mean(np.abs(raw)**2))
+    if scale <= _EPS:
+        return None
+    raw /= scale
+    size = len(raw)
+    time = np.arange(size)
+    frequency = fftfreq(size)
+    taper = np.hanning(size)
+    power = uniform_filter1d(np.abs(fft(raw * taper))**2, 65, mode="wrap")
+    excess = np.maximum(power - 1.4 * np.quantile(power, .20), 0)
+    center = np.angle(excess @ np.exp(2j * np.pi * frequency)) / (2 * np.pi)
+    baseband = raw * np.exp(-2j * np.pi * center * time)
+    envelopes = np.stack((np.abs(baseband)**2, np.abs(np.diff(baseband, append=baseband[-1]))**2))
+    envelopes -= envelopes.mean(axis=1, keepdims=True)
+    lines = np.abs(rfft(envelopes * taper, n=4 * size, axis=1))
+    first = max(4, round(4 * size * .0125))
+    stop = round(4 * size * .46)
+    spectrum = fft(baseband)
+    order, phase_reference, coherence_floor, evm_limit, minimum_states = profile
+    best = None
+    best_error = evm_limit**2
+    weak_qpsk = None
+    weak_qpsk_error = .60**2
+    minimum_coherence = .08 if modulation == "qpsk" else coherence_floor
+    for envelope, line in zip(envelopes, lines):
+        peaks = find_peaks(line[first:stop], distance=16)[0] + first
+        ranked = peaks[np.argsort(line[peaks])[-3:][::-1]]
+        line_scale = np.linalg.norm(envelope) * np.linalg.norm(taper)
+        for peak in ranked:
+            firm_clock = line[peak] >= .025 * line_scale
+            # Give the strongest weaker clock a chance to prove itself on a
+            # full observation using the QPSK-specific checks below.
+            if not firm_clock and not (modulation == "qpsk" and size == SYMBOL_RECOVERY_SAMPLES
+                                       and peak == ranked[0] and line[peak] >= .020 * line_scale):
+                continue
+            baud = (peak + _peak_refinement(line, peak)) / (4 * size)
+            margin = min(.49, .68 * baud)
+            response = np.cos(.5 * np.pi * np.clip((np.abs(frequency) - .35 * baud) /
+                                                   (margin - .35 * baud), 0, 1))
+            matched = ifft(spectrum * response)
+            phase = -np.angle((envelope * taper) @ np.exp(-2j * np.pi * baud * time)) / (2 * np.pi)
+            ticks = np.arange(12, int(size * baud) - 12)
+            positions = (ticks[None, :] + phase + np.arange(8)[:, None] / 8) / baud
+            samples = np.interp(positions.ravel(), time, matched).reshape(positions.shape)
+            samples /= np.sqrt(np.maximum(np.mean(np.abs(samples)**2, axis=1, keepdims=True), _EPS))
+            corrected, offsets, coherences = _symbol_alignment(samples, order, phase_reference)
+            for symbols, offset, coherence, ticks_at_phase in zip(corrected, offsets, coherences, positions):
+                if coherence < minimum_coherence:
+                    continue
+                error, states = _constellation_error(symbols, order, phase_reference, modulation == "16qam")
+                carrier_hz = (center + offset * baud) * sample_rate
+                if firm_clock and coherence >= coherence_floor and states >= minimum_states and error < best_error:
+                    if modulation == "qpsk" and not _qpsk_phase_consistent(symbols, coherence):
+                        continue
+                    best_error = error
+                    best = SymbolPreview(symbols, carrier_hz, baud * sample_rate, ticks_at_phase[0])
+                elif (best is None and modulation == "qpsk" and len(symbols) >= 4096
+                      and states == 4 and error < weak_qpsk_error and _weak_qpsk_lock(symbols, coherence)):
+                    weak_qpsk_error = error
+                    weak_qpsk = SymbolPreview(symbols, carrier_hz, baud * sample_rate, ticks_at_phase[0])
+    return best if best is not None else weak_qpsk
+
+
+def symbol_preview(iq, sample_rate, modulation, *, prefer_native=False):
+    """Estimate a carrier and recover symbols for a PSK or 16-QAM constellation."""
+    profile = _SYMBOL_PREVIEWS.get(modulation)
+    if profile is None:
+        return None
+    if prefer_native:
+        preview = _native_symbol_preview(iq, sample_rate, modulation, profile)
+        if preview is not None:
+            return preview
+    count = int(WINDOW * sample_rate // SAMPLE_RATE) if sample_rate in (SAMPLE_RATE, 1_920_000, 2_000_000) else 0
+    if count and len(iq) >= count:
+        preview = _legacy_symbol_preview(iq[:count], sample_rate, modulation, profile)
+        if preview is not None:
+            return preview
+    return None if prefer_native else _native_symbol_preview(iq, sample_rate, modulation, profile)
 
 
 def bpsk_symbol_preview(iq, sample_rate):
@@ -326,10 +444,14 @@ def bpsk_symbol_preview(iq, sample_rate):
 
 
 def frequency_preview(iq, sample_rate):
-    """Measure the smoothed phase slope relative to the estimated signal center."""
-    prepared = _preview_baseband(iq, sample_rate)
-    if prepared is None:
+    """Measure the native-rate phase slope relative to its median frequency."""
+    iq = np.asarray(iq)
+    if (iq.ndim != 1 or len(iq) < 8 or not np.iscomplexobj(iq)
+            or not isinstance(sample_rate, (int, float, np.integer, np.floating))
+            or not np.isfinite(sample_rate) or sample_rate <= 0):
         return None
-    band, _ = prepared
-    frequency = np.angle(band[1:] * band[:-1].conj()) * (SAMPLE_RATE / (2 * np.pi))
-    return uniform_filter1d(frequency, 5)[2:-2]
+    iq = iq[:SYMBOL_RECOVERY_SAMPLES]
+    if not np.isfinite(iq).all():
+        return None
+    frequency = np.angle(iq[1:] * iq[:-1].conj()) * (sample_rate / (2 * np.pi))
+    return uniform_filter1d(frequency - np.median(frequency), 5)[2:-2]
