@@ -45,6 +45,7 @@ class CaptureSidecar:
     coarse_detected_start_sample: int | None = None
     coarse_detected_end_sample: int | None = None
     boundary_method: str | None = None
+    continuation_of: str | None = None
 
     def with_features(
         self,
@@ -85,4 +86,5 @@ class CaptureSidecar:
             coarse_detected_start_sample=self.coarse_detected_start_sample,
             coarse_detected_end_sample=self.coarse_detected_end_sample,
             boundary_method=self.boundary_method,
+            continuation_of=self.continuation_of,
         )

@@ -88,6 +88,207 @@ def test_matched_symbol_features_preserve_existing_feature_columns():
     assert np.isfinite(extended).all()
 
 
+def test_ota_checkpoint_accepts_short_and_wide_iq_as_estimates(tmp_path):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification.ota_features import PROFILE as OTA_PROFILE
+    from signal_processing.classification.ota_features import frame_features
+
+    rng = np.random.default_rng(193)
+    coordinates = np.arange(2048)
+    iq = np.exp(2j * np.pi * .22 * coordinates) * rng.choice((-1., 1.), coordinates.size)
+    models = {}
+    for size in (128, 1024):
+        features = frame_features(iq[:2 * size].reshape(2, size))
+        estimator = DummyClassifier(strategy="constant", constant="qpsk").fit(
+            features, ["qpsk", "gmsk"])
+        models[size] = dict(model=estimator, thresholds={"qpsk": .9})
+    checkpoint = tmp_path / "ota.joblib"
+    joblib.dump(dict(profile=OTA_PROFILE, sklearn_version=version("scikit-learn"),
+                     models=models, qualified_labels=()), checkpoint)
+    classifier = WaveformClassifier(checkpoint)
+    for count, rate in ((128, 2_000_000), (2048, 2_400_000)):
+        result = classifier.classify_iq(iq[:count], rate, start_sample=37)
+        assert result.status == "unqualified_model"
+        assert result.modulation == "qpsk" and result.demodulation_route is None
+        assert result.end_sample == 37 + count
+    assert classifier.classify_iq(iq[:127], 2_000_000).status == "insufficient_data"
+    assert classifier.classify_iq(np.ones(128, dtype=complex), 2_000_000).status == "invalid_window"
+
+
+@pytest.mark.parametrize(("specialized", "preferred"), [(False, False), (True, False), (False, True)])
+def test_ota_checkpoint_uses_contiguous_iq_for_coherent_estimates(tmp_path, specialized, preferred):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification.ota_features import (
+        COHERENT_SAMPLES,
+        coherent_features,
+        frame_features,
+        qpsk_features,
+    )
+    from signal_processing.classification.ota_features import PROFILE as OTA_PROFILE
+
+    iq = np.random.default_rng(193).normal(size=COHERENT_SAMPLES).astype(np.complex64)
+    fast_label = "gmsk" if preferred else "gaussian"
+    fast_model = DummyClassifier(strategy="constant", constant=fast_label).fit(
+        frame_features(iq[:2048].reshape(2, 1024)), [fast_label, "qpsk"])
+    features = coherent_features(np.stack((iq, iq)))
+    long_model = DummyClassifier(strategy="constant", constant="gaussian" if specialized else "qpsk").fit(
+        features, ["gaussian", "qpsk"])
+    checkpoint = tmp_path / "ota_long.joblib"
+    artifact = dict(profile=OTA_PROFILE, sklearn_version=version("scikit-learn"),
+                    models={1024: dict(model=fast_model, thresholds={"gmsk": .9} if preferred else {})},
+                    coherent=dict(model=long_model, thresholds={"qpsk": .9}),
+                    qualified_labels=())
+    if specialized:
+        verifier = DummyClassifier(strategy="constant", constant="qpsk").fit(
+            qpsk_features(features), ["other", "qpsk"])
+        artifact["coherent_qpsk"] = dict(model=verifier, thresholds={"qpsk": .9})
+    if preferred:
+        artifact["preferred_coherent_labels"] = ("qpsk",)
+    joblib.dump(artifact, checkpoint)
+    classifier = WaveformClassifier(checkpoint)
+    rate = 2_000_000
+    assert classifier.capture_samples(rate, "standalone") == COHERENT_SAMPLES
+    short = classifier.classify_iq(iq[:-1], rate, profile="standalone")
+    assert short.status == ("unqualified_model" if preferred else "unknown")
+    assert short.modulation == ("gmsk" if preferred else None)
+    long = classifier.classify_iq(iq, rate, profile="standalone", start_sample=31)
+    assert long.status == "unqualified_model"
+    assert long.modulation == "qpsk" and long.demodulation_route is None
+    assert long.end_sample == 31 + COHERENT_SAMPLES
+
+
+def test_ota_checkpoint_uses_the_recording_estimator_with_enough_iq(tmp_path):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification.ota_features import (
+        COHERENT_SAMPLES,
+        PROFILE,
+        frame_features,
+    )
+
+    iq = np.random.default_rng(44).normal(size=COHERENT_SAMPLES).astype(np.complex64)
+    features = frame_features(iq[:256].reshape(2, 128))
+    models = {}
+    for label in ("gmsk", "qpsk"):
+        estimator = DummyClassifier(strategy="constant", constant=label).fit(features, ["gmsk", "qpsk"])
+        models[label] = {128: dict(model=estimator, thresholds={label: .9})}
+    checkpoint = tmp_path / "ota_recording.joblib"
+    joblib.dump(dict(profile=PROFILE, sklearn_version=version("scikit-learn"), qualified_labels=(),
+                     models=models["gmsk"], recording_models=models["qpsk"]), checkpoint)
+    classifier = WaveformClassifier(checkpoint)
+    assert classifier.capture_samples(SAMPLE_RATE, "standalone") == COHERENT_SAMPLES
+    assert classifier.classify_iq(iq[:-1], SAMPLE_RATE).modulation == "gmsk"
+    assert classifier.classify_iq(iq, SAMPLE_RATE).modulation == "qpsk"
+
+
+def test_ota_margin_rejects_a_supported_label_close_to_an_unsupported_one(tmp_path):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification.ota_features import PROFILE, frame_features
+
+    iq = np.random.default_rng(11).normal(size=128).astype(np.complex64)
+    features = np.repeat(frame_features(iq[None, :]), 5, axis=0)
+    model = DummyClassifier(strategy="prior").fit(features, ["qpsk"] * 3 + ["ofdm"] * 2)
+    path = tmp_path / "ota_margin.joblib"
+    entry = dict(model=model, thresholds={"qpsk": .55}, outside_margin={"qpsk": .25})
+    artifact = dict(profile=PROFILE, sklearn_version=version("scikit-learn"), qualified_labels=(),
+                    models={128: entry})
+    joblib.dump(artifact, path)
+    assert WaveformClassifier(path).classify_iq(iq, SAMPLE_RATE).status == "unknown"
+    entry["outside_margin"]["qpsk"] = .15
+    joblib.dump(artifact, path)
+    assert WaveformClassifier(path).classify_iq(iq, SAMPLE_RATE).modulation == "qpsk"
+
+
+def test_ota_raw_rate_verifier_only_handles_short_unchannelized_iq(tmp_path):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification.ota_features import PROFILE, frame_features
+
+    iq = np.random.default_rng(103).normal(size=1024).astype(np.complex64)
+    features = frame_features(iq[:256].reshape(2, 128))
+    general = DummyClassifier(strategy="constant", constant="gmsk").fit(features, ["gmsk", "qpsk"])
+    specific = DummyClassifier(strategy="constant", constant="bpsk").fit(features, ["bpsk", "other"])
+    path = tmp_path / "ota_rate.joblib"
+    joblib.dump(dict(profile=PROFILE, sklearn_version=version("scikit-learn"), qualified_labels=(),
+                     models={128: dict(model=general, thresholds={"gmsk": .9})},
+                     raw_rate_verifiers={10_000_000: dict(model=specific, thresholds={"bpsk": .9})}), path)
+    receiver = WaveformClassifier(path)
+    assert receiver.classify_iq(iq[:128], 10_000_000).modulation == "bpsk"
+    assert receiver.classify_iq(iq[:128], SAMPLE_RATE).modulation == "gmsk"
+    assert receiver.classify_iq(iq[:128], 10_000_000, channelized=True).modulation == "gmsk"
+    assert receiver.classify_iq(iq, 10_000_000).modulation == "gmsk"
+
+
+def test_ota_weak_qpsk_retry_requires_uncertain_weak_contiguous_iq(tmp_path, monkeypatch):
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("sklearn")
+    from importlib.metadata import version
+
+    from sklearn.dummy import DummyClassifier
+
+    from signal_processing.classification import receiver
+    from signal_processing.classification.ota_channel import WEAK_OBSERVATION_RATE, WEAK_OBSERVATION_SAMPLES
+    from signal_processing.classification.ota_features import PROFILE, frame_features
+
+    rate = WEAK_OBSERVATION_RATE
+    size = WEAK_OBSERVATION_SAMPLES
+    iq = np.arange(size, dtype=np.float32).astype(np.complex64)
+    main = DummyClassifier(strategy="constant", constant="gmsk").fit(
+        frame_features(iq[:256].reshape(2, 128)), ["gmsk", "qpsk"])
+    evidence = np.full(175, 1.9, dtype=np.float32)
+    retry = DummyClassifier(strategy="constant", constant=True).fit([evidence, evidence], [False, True])
+    entry = dict(model=main, thresholds={})
+    artifact = dict(profile=PROFILE, sklearn_version=version("scikit-learn"), qualified_labels=(),
+                    models={128: entry}, weak_qpsk_retry=dict(model=retry, filtered=True,
+                                                             threshold=.7, radial_floor=1.8))
+    path = tmp_path / "weak_qpsk.joblib"
+    joblib.dump(artifact, path)
+    classifier = WaveformClassifier(path)
+    calls = []
+
+    def measure(burst, *, filtered, radial_floor):
+        calls.append((len(burst), filtered, radial_floor))
+        return evidence
+
+    monkeypatch.setattr(receiver, "weak_burst_features", measure)
+    assert classifier.capture_samples(rate, "standalone") == size
+    assert classifier.classify_iq(iq[:-1], rate, profile="standalone").status == "unknown"
+    assert classifier.classify_iq(iq, SAMPLE_RATE, profile="standalone").status == "unknown"
+    assert not calls
+    result = classifier.classify_iq(iq, rate, profile="standalone", start_sample=19)
+    assert (result.modulation, result.end_sample) == ("qpsk", 19 + size)
+    assert calls == [(size, True, 1.8)]
+    evidence.fill(1.6)
+    assert classifier.classify_iq(iq, rate, profile="standalone").status == "unknown"
+    entry["thresholds"] = {"gmsk": .9}
+    joblib.dump(artifact, path)
+    assert WaveformClassifier(path).classify_iq(iq, rate, profile="standalone").modulation == "gmsk"
+    assert calls == [(size, True, 1.8), (size, True, 1.8)]
+
+
 @pytest.mark.parametrize("sample_rate", [SAMPLE_RATE, 2_000_000])
 def test_bpsk_symbol_preview_recovers_a_rotating_constellation(sample_rate):
     rng = np.random.default_rng(77)
@@ -113,6 +314,74 @@ def test_bpsk_symbol_preview_recovers_a_rotating_constellation(sample_rate):
     assert np.mean(recovered.real[recovered.real > 0]) == pytest.approx(1, abs=.12)
     assert np.mean(recovered.real[recovered.real < 0]) == pytest.approx(-1, abs=.12)
     assert bpsk_symbol_preview(noise, sample_rate) is None
+
+
+def test_bpsk_json_preserves_soft_decision_sign_and_fade_weight():
+    from signal_processing.classification.standalone_demod import pack_psk
+    from signal_processing.classification.waveform_features import SymbolPreview
+
+    signs = np.tile([1, -1], 256)
+    amplitude = np.r_[np.full(256, 1.), np.full(256, .35)]
+    symbols = signs * amplitude + .2j
+    demodulation = pack_psk(SymbolPreview(symbols, 0., 10_000.), "bpsk")
+    assert "soft_bits" not in demodulation.to_dict()
+    record = demodulation.to_dict(soft_bits=True)
+    hard = np.unpackbits(np.frombuffer(bytes.fromhex(record["packed_bits_hex"]), dtype=np.uint8))
+    soft = np.frombuffer(bytes.fromhex(record["soft_bits"]["data"]), dtype=np.int8)
+    assert record["soft_bits"]["positive_bit"] == 0
+    np.testing.assert_array_equal(soft < 0, hard.astype(bool))
+    assert np.median(abs(soft[:256])) > np.median(abs(soft[256:]))
+
+
+@pytest.mark.parametrize("modulation, side", [("qpsk", 0), ("8psk", 0), ("16qam", 4), ("64qam", 8)])
+def test_linear_soft_decisions_preserve_gray_bit_order(modulation, side):
+    from signal_processing.classification.standalone_demod import pack_psk, pack_qam
+    from signal_processing.classification.waveform_features import SymbolPreview
+
+    if side:
+        amplitude = (2 * np.arange(side) - side + 1) / np.sqrt(2 * (side**2 - 1) / 3)
+        symbols = (amplitude[:, None] + 1j * amplitude).ravel()
+        pack = pack_qam
+    else:
+        order = 4 if modulation == "qpsk" else 8
+        reference = np.pi / 4 if order == 4 else 0.
+        symbols = np.exp(1j * (reference + 2 * np.pi * np.arange(order) / order))
+        pack = pack_psk
+    demodulation = pack(SymbolPreview(symbols, 0., 10_000.), modulation)
+    record = demodulation.to_dict(soft_bits=True)
+    hard = np.unpackbits(np.frombuffer(bytes.fromhex(record["packed_bits_hex"]), dtype=np.uint8))
+    soft = np.frombuffer(bytes.fromhex(record["soft_bits"]["data"]), dtype=np.int8)
+    assert len(soft) == record["bit_count"]
+    assert np.all(soft != 0)
+    np.testing.assert_array_equal(soft < 0, hard[:len(soft)].astype(bool))
+
+
+def test_carrier_aided_bpsk_acquires_symbol_clock_under_power_ripple():
+    from scipy.signal import firwin
+
+    from signal_processing.classification.bpsk_acquisition import recover_weak_bpsk
+
+    rng = np.random.default_rng(623)
+    rate, samples_per_symbol = 48_000, 6
+    signs = rng.choice([-1., 1.], 6400)
+    samples = np.repeat(signs, samples_per_symbol)
+    time = np.arange(len(samples)) / rate
+    window = np.hanning(samples_per_symbol + 1)
+    shaped = np.convolve(samples, window / window.sum(), mode="same")
+    carrier = np.exp(2j * np.pi * (630 * time + 29 * time**2))
+    background = .8 * (rng.normal(size=len(time)) + 1j * rng.normal(size=len(time)))
+    ripple = 1 + .24 * np.sin(2 * np.pi * 1000 * time)
+    lowpass = firwin(193, 6500, fs=rate)
+    noise = np.convolve(background * ripple, lowpass, mode="same")
+    received = np.convolve((carrier * shaped + background) * ripple, lowpass, mode="same")
+    assert recover_weak_bpsk(noise, rate) is None
+    preview = recover_weak_bpsk(received, rate)
+    assert preview is not None
+    assert preview.symbol_rate_baud == pytest.approx(rate / samples_per_symbol, abs=1.)
+    ticks = preview.first_symbol_sample + np.arange(len(preview.symbols)) * rate / preview.symbol_rate_baud
+    expected = signs[(ticks / samples_per_symbol).astype(int)] > 0
+    errors = np.mean((preview.symbols.real > 0) != expected)
+    assert min(errors, 1 - errors) < .12
 
 
 @pytest.mark.parametrize("modulation", ["qpsk", "8psk", "16qam"])

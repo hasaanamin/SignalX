@@ -56,6 +56,12 @@ class LTESyncConfig:
             raise ValueError("integration_half_frames must be 1, 2, 4 or 8")
 
     @classmethod
+    def field(cls, input_sample_rate_hz=2_000_000.):
+        """FDD acquisition for recordings with uncompensated receiver oscillator error."""
+        return cls(input_sample_rate_hz=input_sample_rate_hz, max_frequency_offset_hz=52_500.,
+                   frequency_step_hz=3_750.)
+
+    @classmethod
     def low_snr(cls, input_sample_rate_hz=2_000_000.):
         """Repeated-sync profile; longer dwell, not a certified false-lock rate."""
         return cls(input_sample_rate_hz=input_sample_rate_hz, integration_half_frames=4,

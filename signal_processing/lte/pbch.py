@@ -124,6 +124,7 @@ class PBCHDecoder:
         self._frames = []
         self._track_crc = track_crc
         self._last_crc = None
+        self._last_verified_frame = None
         self.attempted_frames = self.decoded_frames = 0
         self.tracked_frames = 0
 
@@ -205,10 +206,22 @@ class PBCHDecoder:
     def _accept(self, frames, mib, ports, quarter, count):
         self._frames = frames
         self.decoded_frames += 1
+        self._last_verified_frame = frames[-1][0]
         if self._track_crc:
             sfn = 4*mib.system_frame_number_msb+quarter
             self._last_crc = (frames[-1][0], sfn, mib.payload_bits, ports)
         return mib, ports, quarter, count
+
+    def retry_unverified_frame(self, grid, frame_start):
+        """Replace the latest unverified slot with another extraction of its IQ."""
+        if self.latest_frame_start != frame_start or self._last_verified_frame == frame_start:
+            raise ValueError("The retry requires the latest unverified frame")
+        grid = np.asarray(grid)
+        if grid.shape != (5, 72) or not np.iscomplexobj(grid) or not np.isfinite(grid).all():
+            raise ValueError("PBCH grid must be finite complex (5,72)")
+        self._frames.pop()
+        self.attempted_frames -= 1
+        return self.decode(grid, frame_start)
 
 
 def extract_slot(samples, frame_start, base, frequency_offset_hz, *, average_cfo=False):

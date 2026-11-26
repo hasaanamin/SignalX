@@ -108,7 +108,7 @@ class LTEBroadcastReceiver(LTESynchronizer):
             return cached
         value = self.profile_id+"|pbch_fdd_normal_crs_sfbc_exact_tb_v1|retention24000|combine4|frame_association_v1"
         if self.config.integration_half_frames > 1:
-            value += "|bounded_retrospective_frames|received_cp20_v1"
+            value += "|bounded_retrospective_frames|received_cp20_with_slot_retry_v2"
         if self._decode_cadence == 'bch_block':
             value += '|decode_once_per_crc_validated_bch_block_v1'
             if self._coarse_requested:
@@ -175,6 +175,15 @@ class LTEBroadcastReceiver(LTESynchronizer):
                                             observation.frequency_offset_hz,
                                             average_cfo=self.config.integration_half_frames > 1)
             result = decoder.decode(grid, frame_identity)
+            if result is None and self.config.integration_half_frames > 1:
+                # A single received slot can track oscillator drift that is
+                # blurred by the longer cyclic-prefix integration.
+                grid, local_frequency = extract_slot(self._broadcast_buffer, frame, self._broadcast_base,
+                                                     observation.frequency_offset_hz)
+                if abs(local_frequency - frequency) >= 100.:
+                    result = decoder.retry_unverified_frame(grid, frame_identity)
+                    if result is not None:
+                        frequency = local_frequency
             if started is not None:
                 self._record_stage('pbch_decode',started)
             self._broadcast_attempts += 1
