@@ -21,6 +21,49 @@ def stream_info() -> StreamInfo:
     )
 
 
+@pytest.mark.parametrize("batch,block_size", [(False, 197), (True, 1024)])
+def test_continuous_signal_rolls_capture_chunks_without_gaps(stream_info, batch, block_size):
+    pipeline = StreamingCapturePipeline(
+        stream_info=stream_info,
+        window_size=128,
+        hop_size=32,
+        ring_capacity=1024,
+        noise_estimator=GaussianNoiseEstimator(window_size=128, calibrated_noise_power_linear=1e-4),
+        start_persistence=2,
+        end_persistence=3,
+        pre_trigger_samples=64,
+        pre_signal_margin_samples=0,
+        post_signal_samples=0,
+        min_post_trigger_samples=0,
+        max_event_samples=2048,
+        fixed_quiet_batch=batch,
+        continue_active_capture=True,
+        enable_feature_analysis=False,
+    )
+    iq = np.full(8192, .003, dtype=np.complex64)
+    iq[800:5100] = .1
+    iq[6800:7400] = .1
+    source = ArrayIQSource(iq, stream_info, block_size=block_size)
+    captures = []
+    try:
+        while (block := source.read_block()) is not None:
+            captures.extend(pipeline.process_block(block))
+        captures.extend(pipeline.flush())
+    finally:
+        pipeline.shutdown()
+
+    assert [capture.termination_reason for capture in captures] == ["continuation", "continuation", "normal", "normal"]
+    assert [capture.continuation_of for capture in captures] == [None, captures[0].event_id, captures[1].event_id, None]
+    for before, after in zip(captures[:2], captures[1:3]):
+        assert before.event.event_end_sample == after.event.event_start_sample
+        assert after.event.event_start_sample == after.event.detected_start_sample
+        assert before.event.num_samples == 2048
+    for capture in captures:
+        event = capture.event
+        assert event.complete
+        np.testing.assert_array_equal(event.iq, iq[event.event_start_sample:event.event_end_sample])
+
+
 class TestSampleRetentionAndPipeline:
     """Comprehensive behavioral acceptance tests for streaming capture, retention, and features."""
 

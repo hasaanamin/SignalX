@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import enum
 import copy
+import enum
 import math
 from typing import Literal
 
@@ -14,15 +14,15 @@ from signal_processing.capture.assembler import EventAssembler
 from signal_processing.capture.sidecar import CaptureSidecar
 from signal_processing.context import AnalysisConfig
 from signal_processing.core.contracts import IQBlock, StreamInfo
-from signal_processing.core.stream_compatibility import require_stream
 from signal_processing.core.enums import SegmentState, SegmentTransition
 from signal_processing.core.exceptions import StreamConsistencyError
 from signal_processing.core.interfaces import NoiseEstimatorProtocol
+from signal_processing.core.stream_compatibility import require_stream
 from signal_processing.detection.energy_detector import EnergyDetector
 from signal_processing.detection.exceptions import PolicyCompatibilityError, UncalibratedNoiseError
 from signal_processing.detection.noise_estimation import (
-    GaussianNoiseEstimator,
     AdaptiveRobustNoiseEstimator,
+    GaussianNoiseEstimator,
     NoiseLifecycleState,
     ThresholdPolicy,
 )
@@ -86,6 +86,7 @@ class StreamingCapturePipeline:
         process_workers: int = 4,
         result_order: str = 'submission',
         fixed_quiet_batch: bool = False,
+        continue_active_capture: bool = False,
         ar1_model=None,
         ar1_windows: tuple[int, ...] = (),
         ar1_subbands: int = 0,
@@ -106,7 +107,10 @@ class StreamingCapturePipeline:
         # Explicit opt-in; legacy fixed/authorized/adaptive contracts stay intact.
         self._online_noise = None
         if online_noise is not None:
-            from signal_processing.detection.online_noise import OnlineNoiseConfig, OnlineNoiseTracker
+            from signal_processing.detection.online_noise import (
+                OnlineNoiseConfig,
+                OnlineNoiseTracker,
+            )
             if not isinstance(online_noise, OnlineNoiseConfig):
                 raise TypeError("online_noise must be OnlineNoiseConfig")
             if (noise_estimator is not None or ar1_model is not None or threshold_policy is not None
@@ -121,6 +125,9 @@ class StreamingCapturePipeline:
         if type(fixed_quiet_batch) is not bool:
             raise ValueError('fixed_quiet_batch must be bool')
         self._fixed_quiet_batch = fixed_quiet_batch
+        if type(continue_active_capture) is not bool:
+            raise ValueError('continue_active_capture must be bool')
+        self._continue_active_capture = continue_active_capture
         if type(refine_ar1_boundaries) is not bool or (refine_ar1_boundaries and ar1_model is None):
             raise ValueError("AR1 refinement requires a fitted model")
         self._ar1_model = ar1_model
@@ -159,6 +166,11 @@ class StreamingCapturePipeline:
             raise ValueError(f"max_event_samples must be >= 2, got {max_event_samples!r}")
         if detector_mode not in ("full_band", "configured_band"):
             raise ValueError(f"Unknown detector_mode: {detector_mode!r}. Must be 'full_band' or 'configured_band'")
+        if continue_active_capture:
+            # A possible OFF transition is resolved before opening the next chunk.
+            pending_off_samples = end_persistence * hop_size
+            if min(ring_capacity, max_event_samples) <= pending_off_samples:
+                raise ValueError("Ring and capture chunk must hold the pending OFF decision")
 
         # Joint limit validation
         min_event_extent = max(
@@ -233,6 +245,7 @@ class StreamingCapturePipeline:
             start_persistence=start_persistence,
             end_persistence=end_persistence,
             max_event_samples=max_event_samples,
+            end_at_max_duration=not self._continue_active_capture,
         )
 
         self._assembler = EventAssembler(
@@ -502,6 +515,7 @@ class StreamingCapturePipeline:
 
             # Evaluate the old generation through the same path used at EOF.
             emitted.extend(self._drain_input_residual())
+            self._emit_capture_continuation(self._ring.next_write_sample, emitted)
 
             # Discontinuity: terminate in-flight capture
             discont_sidecar = self._assembler.handle_discontinuity(
@@ -707,7 +721,8 @@ class StreamingCapturePipeline:
                 estimate = self._noise_estimator.get_estimate(block.stream.stream_id, block.sequence_number)
                 off = self._detector._linear_thresholds(estimate)[1]
                 idx = cursor.index
-                cap = self._segmenter.detected_start_sample+self._segmenter._max_event_samples
+                cap = (self._assembler.chunk_end_sample if self._continue_active_capture else
+                       self._segmenter.detected_start_sample + self._segmenter._max_event_samples)
                 last_received = min(safe_end, self._assembler.collected_end_sample+self._ring.capacity)
                 last_received = block.start_sample+((last_received-block.start_sample)//hop)*hop
                 limit = min(len(cursor.powers), max(0,(min(last_received,cap-1)-base_horizon)//hop+1))
@@ -747,8 +762,9 @@ class StreamingCapturePipeline:
                             retain = first_start-self._assembler._pre_trigger_samples-self._assembler._pre_signal_margin_samples
                             limit = retain+self._ring.capacity
                         else:
-                            limit = min(self._assembler.collected_end_sample+self._ring.capacity,
-                                self._segmenter.detected_start_sample+self._segmenter._max_event_samples-1)
+                            cap = (self._assembler.chunk_end_sample if self._continue_active_capture else
+                                   self._segmenter.detected_start_sample + self._segmenter._max_event_samples)
+                            limit = min(self._assembler.collected_end_sample+self._ring.capacity, cap-1)
                         if matches and horizon <= min(safe_end,limit) and (horizon-block.start_sample)%hop == 0:
                             end = horizon-block.start_sample
                             if end > offset+hop:
@@ -932,6 +948,12 @@ class StreamingCapturePipeline:
                 len(self._pending_noise_buf) + len(self._input_residual_iq)
             )
 
+    def _emit_capture_continuation(self, horizon: int, emitted: list[CaptureSidecar]) -> None:
+        if self._continue_active_capture:
+            sidecar = self._assembler.rollover_capture(horizon)
+            if sidecar is not None:
+                emitted.append(self._dispatch_event(sidecar))
+
     def _process_detection_chunk(self, block: IQBlock, *, prepared=None, collapse_active=False, collapse_quiet=False, noise_estimate=None) -> list[CaptureSidecar]:
         """One chronological chunk, shared by transport, EOF and discontinuity."""
         emitted: list[CaptureSidecar] = []
@@ -1004,6 +1026,12 @@ class StreamingCapturePipeline:
             prev_state = self._segmenter.state
             decision = self._segmenter.update(meas)
 
+            if prev_state == SegmentState.ACTIVE and decision.state == SegmentState.ACTIVE:
+                # Let a pending OFF decision resolve before rolling. Its
+                # eventual end boundary can precede this measurement's horizon.
+                if not meas.below_off_threshold:
+                    self._emit_capture_continuation(horizon, emitted)
+
             if prev_state == SegmentState.POST_TRIGGER and decision.state == SegmentState.ACTIVE:
                 self._assembler.reopen()
 
@@ -1030,6 +1058,7 @@ class StreamingCapturePipeline:
             elif decision.transition == SegmentTransition.END:
                 assert self._segmenter.detected_end_sample is not None
                 assert self._segmenter.end_confirmation_sample is not None
+                self._emit_capture_continuation(self._segmenter.detected_end_sample, emitted)
                 self._assembler.end_capture(
                     detected_end_sample=self._segmenter.detected_end_sample,
                     end_confirmation_sample=self._segmenter.end_confirmation_sample,
@@ -1103,6 +1132,7 @@ class StreamingCapturePipeline:
         faulted = self._state == PipelineState.FAULTED
         if not faulted:
             emitted.extend(self._drain_input_residual())
+            self._emit_capture_continuation(self._ring.next_write_sample, emitted)
         if hasattr(self._noise_estimator, "set_pending_samples"):
             self._noise_estimator.set_pending_samples(0)
         leftover = len(self._pending_noise_buf)

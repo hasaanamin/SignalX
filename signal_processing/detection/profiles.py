@@ -5,12 +5,17 @@ validated fixed policy. Construction never manufactures a noise reference or
 claims certification from the profile name. Qualification status is external
 release evidence for this exact immutable configuration.
 """
-from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
-from .noise_estimation import GaussianNoiseEstimator, ThresholdPolicy
+from dataclasses import asdict, dataclass
+
+import numpy as np
+
+from signal_processing.core.contracts import NoiseReferenceDomain
+
 from .exceptions import PolicyCompatibilityError
+from .noise_estimation import AdaptiveRobustNoiseEstimator, GaussianNoiseEstimator, ThresholdPolicy
 
 
 @dataclass(frozen=True)
@@ -153,7 +158,6 @@ class AdaptiveDetectionProfile:
     def create_pipeline(self, stream, calibrated_mean_power, *, reference_domain=None,
                         enable_feature_analysis=True, synchronous_analysis=True,
                         result_delivery='polling', analysis_backend='thread'):
-        from .noise_estimation import AdaptiveRobustNoiseEstimator
         from signal_processing.runtime import StreamingCapturePipeline
         if stream.sample_rate_hz!=self.sample_rate_hz:
             raise PolicyCompatibilityError('Adaptive profile sample rate mismatch')
@@ -180,3 +184,104 @@ POSITIVE_SNR_IID_2000 = AdaptiveDetectionProfile(
 
 ADAPTIVE_PROFILES = {profile.sample_rate_hz: profile for profile in
                      (POSITIVE_SNR_IID, POSITIVE_SNR_IID_1920, POSITIVE_SNR_IID_2000)}
+
+
+def _quiet_window_powers(iq, window):
+    quiet = np.asarray(iq)
+    count = len(quiet) // window if quiet.ndim == 1 else 0
+    if count < 20 or not np.iscomplexobj(quiet) or not np.isfinite(quiet).all():
+        raise ValueError("Supply at least 20 complete windows of finite, quiet complex IQ")
+    blocks = quiet[:count * window].reshape(count, window).astype(np.complex128)
+    powers = np.mean(np.abs(blocks)**2, axis=1)
+    positive = powers[np.isfinite(powers) & (powers > 0)]
+    minimum = max(12, (count + 1) // 2)
+    if len(positive) < minimum:
+        raise ValueError("The quiet reference has too few windows with positive, finite power")
+
+    # Fit the ordinary quiet population before using its upper tail. Log power
+    # keeps high-energy transients from setting the scale of this rejection.
+    levels = np.log(positive)
+    median = np.median(levels)
+    spread = 1.4826 * np.median(np.abs(levels - median))
+    clean = positive[levels <= median + np.clip(6 * spread, np.log(1.15), np.log(2.0))]
+    if len(clean) < minimum:
+        raise ValueError("The quiet reference has too few stable windows")
+    return clean
+
+
+def create_ota_capture_pipeline(stream, quiet_iq, *, pulse_window_us=None, minimum_off_us=None, measure_pulses=False,
+                                enable_feature_analysis=False):
+    """Detect using measured quiet power, with an opt-in adaptive pulse window."""
+    from signal_processing.runtime import StreamingCapturePipeline
+
+    rate = stream.sample_rate_hz
+    long_window = int(rate * .008192)
+    if long_window < 16:
+        raise ValueError("The sample rate is too low for the measured-quiet integration window")
+    pulse = pulse_window_us is not None
+    window = long_window
+    if pulse:
+        if (isinstance(pulse_window_us, bool) or not isinstance(pulse_window_us, (int, float, np.integer, np.floating))
+                or not math.isfinite(pulse_window_us)):
+            raise ValueError("Pulse window must be a finite duration in microseconds")
+        if not 0 < pulse_window_us < 8192:
+            raise ValueError("Pulse window must be positive and shorter than 8192 us")
+        window = round(rate * (pulse_window_us / 1e6))
+        if not 16 <= window < long_window:
+            raise ValueError("Pulse window must span at least 16 samples and be shorter than the long window")
+    hop = window // 4
+    start_persistence = 2 if pulse else 3
+    end_persistence = 2 if pulse else 5
+    if minimum_off_us is not None:
+        if not math.isfinite(minimum_off_us) or minimum_off_us <= 0:
+            raise ValueError("Minimum off time must be finite and positive")
+        end_persistence = max(end_persistence, math.ceil(minimum_off_us * rate / (1e6 * hop)))
+    powers = _quiet_window_powers(quiet_iq, window)
+    count = len(powers)
+    mean = float(powers.mean())
+    # Use observed block-power percentiles to accommodate correlated receiver
+    # noise. The margins are relative to the measured reference power.
+    on = float(np.quantile(powers, .995) + .035 * mean)
+    off = float(np.quantile(powers, .95) + .015 * mean)
+    if pulse and measure_pulses:
+        # Short windows produce more trials and more variation in quiet power.
+        # A moment-matched gamma tail accounts for the skew at short
+        # integrations. The empirical floor still covers shaped quiet noise.
+        from scipy.special import gammainccinv
+
+        variance = float(powers.var())
+        shape = mean**2 / variance if variance else None
+        tail = mean if shape is None else float(gammainccinv(shape, 1e-5) * mean / shape)
+        on = max(float(np.quantile(powers, .999)) + .035 * mean, tail)
+        if window <= 64 or (shape is not None and shape < 64):
+            # Two overlapping integrations can reject a short pulse whose
+            # energy clears the conservative threshold in only one window.
+            start_persistence = 1
+    elif pulse:
+        on = max(float(np.quantile(powers, .999)) + .035 * mean, mean + 6 * float(powers.std()))
+    domain = NoiseReferenceDomain(rate) if pulse else None
+    reference = ThresholdPolicy(mode="empirical_matched", window_size=window, hop_size=hop,
+        pfa_on=1e-4, pfa_off=1e-2, mean_power_linear=mean, training_samples=count * window,
+        training_windows=count, sample_rate_hz=rate, t_on_linear=on, t_off_linear=off,
+        t_on_dbfs=10 * math.log10(on), t_off_dbfs=10 * math.log10(off), reference_domain=domain)
+    if pulse:
+        noise = AdaptiveRobustNoiseEstimator(window_size=window, sample_rate_hz=rate,
+            initial_noise_power_linear=mean, adaptation_window_size=max(1024, window), reference_domain=domain)
+        version = 3 if measure_pulses else 2
+        profile_id = f"measured_quiet_ota_pulse_{int(rate)}_{window}_v{version}"
+    else:
+        noise = GaussianNoiseEstimator(window_size=window, calibrated_noise_power_linear=mean)
+        profile_id = "measured_quiet_ota_long_burst_v3"
+    if minimum_off_us is not None:
+        profile_id += f"_off_{end_persistence}"
+    margin = window if pulse and measure_pulses else 0
+    return StreamingCapturePipeline(stream, noise_estimator=noise, threshold_policy=reference,
+        window_size=window, hop_size=hop, ring_capacity=16 * window,
+        pfa_on=reference.pfa_on, pfa_off=reference.pfa_off,
+        start_persistence=start_persistence, end_persistence=end_persistence,
+        pre_trigger_samples=window, pre_signal_margin_samples=margin, post_signal_samples=margin,
+        min_post_trigger_samples=0, max_event_samples=int(4 * rate),
+        detection_profile_id=profile_id, fixed_quiet_batch=pulse,
+        continue_active_capture=not pulse,
+        boundary_uncertainty_samples=window, enable_feature_analysis=enable_feature_analysis,
+        synchronous_analysis=True)

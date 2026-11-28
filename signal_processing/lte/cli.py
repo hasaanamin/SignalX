@@ -33,8 +33,10 @@ def _main(argv=None, *, scheduling, reservation):
     parser.add_argument("--require-lock", action="store_true")
     parser.add_argument("--decode-mib", action="store_true", help="Decode CRC-valid FDD/normal-CP PBCH/MIB")
     parser.add_argument("--require-mib", action="store_true", help="Enable MIB decoding and exit 2 if no MIB is recovered")
-    parser.add_argument("--profile", choices=("compatibility", "low_snr"), default="compatibility",
-                        help="Low-SNR profile integrates four half-frames; increases dwell/memory/CPU")
+    parser.add_argument("--profile", choices=("field", "compatibility", "low_snr"), default="field",
+                        help="Field searches ±52.5 kHz; low_snr integrates four half-frames")
+    parser.add_argument("--max-frequency-offset-hz", type=float, help="Override the profile's carrier search bound")
+    parser.add_argument("--frequency-step-hz", type=float, help="Override the profile's carrier search spacing")
     parser.add_argument("--enforce-acquisition", action="store_true")
     parser.add_argument('--source-backend',choices=('process','thread'),default='process',
                         help='Scheduled acquisition: bounded spawn process (default) or thread compatibility')
@@ -96,7 +98,18 @@ def _main(argv=None, *, scheduling, reservation):
     if not math.isfinite(args.p99_latency_ms) or args.p99_latency_ms <= 0:
         parser.error('--p99-latency-ms must be finite and positive')
     stream = StreamInfo("lte-recording", str(args.input.resolve()), args.sample_rate, args.center_frequency)
-    config = LTESyncConfig.low_snr(args.sample_rate) if args.profile == "low_snr" else LTESyncConfig(input_sample_rate_hz=args.sample_rate)
+    config_factory = {"field": LTESyncConfig.field, "compatibility": LTESyncConfig,
+                      "low_snr": LTESyncConfig.low_snr}[args.profile]
+    config = config_factory(args.sample_rate)
+    if args.max_frequency_offset_hz is not None or args.frequency_step_hz is not None:
+        from dataclasses import replace
+
+        changes = {k: v for k, v in (("max_frequency_offset_hz", args.max_frequency_offset_hz),
+                                    ("frequency_step_hz", args.frequency_step_hz)) if v is not None}
+        try:
+            config = replace(config, **changes)
+        except ValueError as exc:
+            parser.error(str(exc))
     receiver = (LTEBroadcastReceiver(stream, config, sync_backend=args.sync_backend,
                     fft_workers=args.fft_workers, decode_cadence=args.decode_cadence,
                     blind_prefilter=None if args.blind_search == 'default' else args.blind_search)

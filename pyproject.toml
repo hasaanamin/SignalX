@@ -29,11 +29,13 @@ ui = [
     "matplotlib>=3.8.0",
 ]
 classification = ["scikit-learn>=1.9,<1.10", "joblib>=1.4"]
+sib1 = ["pycrate>=0.8.1,<0.9"]
 
 [project.scripts]
 rf-pipeline-ui = "signal_processing.ui.hdf5_app:main"
 rf-lte-ui = "signal_processing.ui.lte_app:main"
 rf-lte-sync = "signal_processing.lte.cli:main"
+rf-lte-sib1 = "signal_processing.lte.sib1_ota:main"
 rf-adaptive = "signal_processing.runtime.adaptive_cli:main"
 rf-pluto = "signal_processing.runtime.pluto_cli:main"
 rf-classify = "signal_processing.classification.waveform_cli:main"

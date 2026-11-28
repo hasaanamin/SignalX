@@ -31,7 +31,8 @@ def test_sib1_bit_packing_and_parsing_att():
     )
     assert len(packed) == 120
 
-    obs = parse_sib1_bits(packed, pci=42, sfn=840, subframe=5, cfi=2, start_rb=0, num_rbs=6)
+    obs = parse_sib1_bits(packed, pci=42, sfn=840, subframe=5, cfi=2, start_rb=0, num_rbs=6,
+                          synthetic_fixture=True)
 
     assert isinstance(obs, LTESIB1Observation)
     assert obs.mcc == mcc
@@ -58,7 +59,7 @@ def test_sib1_bit_packing_and_parsing_vodafone():
     packed = pack_sib1_bits(
         mcc=mcc, mnc=mnc, tac=tac, cell_identity=eci, freq_band=band, target_len=120
     )
-    obs = parse_sib1_bits(packed, pci=174)
+    obs = parse_sib1_bits(packed, pci=174, synthetic_fixture=True)
 
     assert obs.mcc == mcc
     assert obs.mnc == mnc
@@ -96,7 +97,8 @@ def test_sib1_receiver_end_to_end():
                 grid[l, k] = qpsk_syms[idx]
                 idx += 1
 
-    obs = receiver.decode_from_subframe(grid, sfn=936, subframe=5)
+    assert receiver.decode_from_subframe(grid, sfn=936, subframe=5) is None
+    obs = receiver.decode_from_subframe(grid, sfn=936, subframe=5, synthetic_fixture=True)
     assert obs is not None
     assert obs.mcc == "310"
     assert obs.mnc == "260"
@@ -104,3 +106,14 @@ def test_sib1_receiver_end_to_end():
     assert obs.cfi == 2
     assert obs.crc_valid is True
     assert obs.pci == pci
+
+    assert receiver.decode_from_subframe(np.zeros_like(grid), synthetic_fixture=True) is None
+
+
+def test_published_band28_sib1_is_parsed_as_asn1():
+    pytest.importorskip("pycrate_asn1dir")
+    payload = bytes.fromhex("405884615828565ae0a821b0908104596000")
+    result = parse_sib1_bits(np.unpackbits(np.frombuffer(payload, dtype=np.uint8)), pci=63, sfn=426)
+    assert (result.mcc, result.mnc, result.tracking_area_code) == ("621", "30", 0x5828)
+    assert (result.cell_identity, result.frequency_band_indicator) == (0x565AE0A, 28)
+    assert not result.crc_valid  # Parsing bytes cannot establish a PHY CRC.
