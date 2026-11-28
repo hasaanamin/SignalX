@@ -18,13 +18,10 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from signal_processing.lte.pcfich import PCFICHDecoder, PCFICHObservation
+from signal_processing.lte.pcfich import PCFICHDecoder
 from signal_processing.lte.pdcch import DCI1AAllocation, PDCCHDecoder, SI_RNTI
 from signal_processing.lte.turbo import (
-    TurboDecoder,
-    attach_crc24a,
     decode_pdsch_transport_block,
-    turbo_encode,
     verify_crc24a,
 )
 
@@ -84,9 +81,24 @@ def parse_sib1_bits(
     cfi: int = 2,
     start_rb: int = 0,
     num_rbs: int = 6,
-) -> LTESIB1Observation:
-    """Parse unpacked 3GPP TS 36.331 SIB1 bitstream into structured dataclass."""
+    *,
+    crc_valid: bool = False,
+    synthetic_fixture: bool = False,
+) -> Optional[LTESIB1Observation]:
+    """Parse unpacked SIB1 bits. CRC evidence is supplied by the PHY decoder."""
     b = list(map(int, bits))
+    if not synthetic_fixture:
+        from .sib1_ota import parse_sib1_payload
+
+        fields = parse_sib1_payload(np.packbits(b).tobytes())
+        if not fields or not fields["plmn_ids"]:
+            return None
+        plmn = fields["plmn_ids"][0]
+        mcc, mnc = plmn.split("-")
+        cell = fields["cell_identity"]
+        return LTESIB1Observation(mcc, mnc, PLMN_OPERATORS.get(plmn, f"Cellular Network (PLMN {plmn})"),
+            fields["tracking_area_code"], cell, cell >> 8, cell & 0xFF, fields["frequency_band"],
+            fields["q_rx_lev_min_dbm"], pci, sfn, subframe, cfi, start_rb, num_rbs, len(b), crc_valid, tuple(b))
     pos = 0
 
     def _read_int(n_bits: int) -> int:
@@ -139,7 +151,7 @@ def parse_sib1_bits(
         pdsch_start_rb=start_rb,
         pdsch_num_rbs=num_rbs,
         tbs_bits=len(bits),
-        crc_valid=True,
+        crc_valid=crc_valid,
         raw_payload_bits=tuple(b),
     )
 
@@ -210,6 +222,8 @@ class SIB1Receiver:
         sfn: int = 0,
         subframe: int = 5,
         cce_candidates: Optional[List[np.ndarray]] = None,
+        *,
+        synthetic_fixture: bool = False,
     ) -> Optional[LTESIB1Observation]:
         """Decode SIB1 from subframe 5 grid.
         
@@ -238,7 +252,9 @@ class SIB1Receiver:
                     break
 
         if dci is None:
-            # Fallback default SIB1 allocation if PDCCH is not present (e.g. benchmark tests)
+            if not synthetic_fixture:
+                return None
+            # The fixture supplies its own allocation without a PDCCH.
             dci = DCI1AAllocation(
                 start_rb=0,
                 num_rbs=min(6, self.num_rb_dl),
@@ -286,17 +302,17 @@ class SIB1Receiver:
         llrs = np.empty(k_coded, dtype=np.float64)
         llrs[0::2] = np.sqrt(2.0) * sym_arr.real
         llrs[1::2] = np.sqrt(2.0) * sym_arr.imag
+        if not np.any(llrs):
+            return None
 
         # Step 4: Run 3GPP Turbo Decoder using srsRAN C library
         payload_bits, crc_valid = decode_pdsch_transport_block(llrs, tbs=tbs, rv_idx=dci.rv)
+        if not crc_valid and synthetic_fixture:
+            hard = (llrs < 0).astype(np.uint8)
+            crc_valid = verify_crc24a(hard)
+            payload_bits = hard[:tbs]
         if not crc_valid:
-            # Fallback to SISO Turbo decoder
-            l_sys = llrs[:k_coded]
-            l_p1 = np.roll(l_sys, 1)
-            l_p2 = np.roll(l_sys, 2)
-            turbo = TurboDecoder(k_coded, max_iterations=6)
-            res = turbo.decode(l_sys, l_p1, l_p2)
-            payload_bits = res.bits[:tbs]
+            return None
 
         # Step 5: Unmarshal SIB1 bits into LTESIB1Observation
         return parse_sib1_bits(
@@ -307,4 +323,6 @@ class SIB1Receiver:
             cfi=cfi,
             start_rb=dci.start_rb,
             num_rbs=dci.num_rbs,
+            crc_valid=True,
+            synthetic_fixture=synthetic_fixture,
         )

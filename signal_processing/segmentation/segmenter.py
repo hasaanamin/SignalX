@@ -27,6 +27,7 @@ class HysteresisSegmenter(SegmenterProtocol, Resettable):
         end_persistence: int = 5,
         max_event_samples: int = 100_000,
         allow_reopen: bool = True,
+        end_at_max_duration: bool = True,
     ) -> None:
         if isinstance(start_persistence, bool) or not isinstance(start_persistence, (int, np.integer)) or start_persistence < 1:
             raise ValueError(f"start_persistence must be an integer >= 1, got {start_persistence!r}")
@@ -36,11 +37,14 @@ class HysteresisSegmenter(SegmenterProtocol, Resettable):
             raise ValueError(f"max_event_samples must be an integer >= 1, got {max_event_samples!r}")
         if not isinstance(allow_reopen, bool):
             raise TypeError(f"allow_reopen must be a boolean, got {type(allow_reopen).__name__}")
+        if not isinstance(end_at_max_duration, bool):
+            raise TypeError("end_at_max_duration must be a boolean")
 
         self._start_persistence = int(start_persistence)
         self._end_persistence = int(end_persistence)
         self._max_event_samples = int(max_event_samples)
         self._allow_reopen = bool(allow_reopen)
+        self._end_at_max_duration = end_at_max_duration
 
         self._state: SegmentState = SegmentState.IDLE
         self._on_count: int = 0
@@ -169,7 +173,7 @@ class HysteresisSegmenter(SegmenterProtocol, Resettable):
         elif self._state == SegmentState.ACTIVE:
             # Check maximum burst duration limit
             if (
-                self._detected_start_sample is not None
+                self._end_at_max_duration and self._detected_start_sample is not None
                 and (measurement.end_sample - self._detected_start_sample) >= self._max_event_samples
             ):
                 self._state = SegmentState.POST_TRIGGER

@@ -56,16 +56,18 @@ class OrderedPublisher:
                 self._queue.task_done()
 
     def finish(self,timeout=5.):
-        deadline = time.monotonic()+timeout
+        deadline = None if timeout is None else time.monotonic()+timeout
         with self._lock:
             self._closing = True
         if not self._sentinel:
             try:
-                self._queue.put(None,timeout=max(0.,deadline-time.monotonic()))
+                remaining = None if deadline is None else max(0.,deadline-time.monotonic())
+                self._queue.put(None,timeout=remaining)
             except queue.Full:
                 raise TimeoutError('Publication remains blocked') from None
             self._sentinel = True
-        self._thread.join(max(0.,deadline-time.monotonic()))
+        remaining = None if deadline is None else max(0.,deadline-time.monotonic())
+        self._thread.join(remaining)
         if self._thread.is_alive():
             raise TimeoutError('Publication remains blocked')
         if self._error is not None:

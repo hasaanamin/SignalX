@@ -116,6 +116,11 @@ class EventAssembler:
         return self._collected_end_sample
 
     @property
+    def chunk_end_sample(self) -> int:
+        """Exclusive maximum sample of the active capture's storage chunk."""
+        return self._actual_event_start + self._max_event_samples
+
+    @property
     def reopened_count(self) -> int:
         return self._reopened_count
 
@@ -140,6 +145,7 @@ class EventAssembler:
         noise_valid: bool,
         boundary_uncertainty: int | None = None,
         decision_horizon: int | None = None,
+        continuation_of: str | None = None,
     ) -> None:
         """Initialize active event capture when segmenter triggers START."""
         self._event_counter += 1
@@ -156,6 +162,7 @@ class EventAssembler:
         self._noise_provenance = str(noise_provenance)
         self._noise_valid = bool(noise_valid)
         self._boundary_uncertainty = int(boundary_uncertainty) if boundary_uncertainty is not None else None
+        self._continuation_of = continuation_of
 
         self._detected_end_sample = None
         self._end_confirmation_sample = None
@@ -168,7 +175,7 @@ class EventAssembler:
         self._reopened_count = 0
 
         # Calculate requested leading extent
-        req_start = min(
+        req_start = self._detected_start_sample if continuation_of is not None else min(
             self._trigger_sample - self._pre_trigger_samples,
             self._detected_start_sample - self._pre_signal_margin_samples,
         )
@@ -198,6 +205,36 @@ class EventAssembler:
             self._collected_end_sample = act_start
 
         self._in_flight = True
+
+    def rollover_capture(self, horizon: int) -> CaptureSidecar | None:
+        """Close a full chunk and start its adjacent continuation when IQ is available."""
+        if not self._in_flight or self._target_end_sample is not None:
+            return None
+        boundary = self.chunk_end_sample
+        if horizon <= boundary or self._collected_end_sample != boundary:
+            return None
+        stream = self._stream_info
+        assert stream is not None
+        self._detected_end_sample = boundary
+        self._end_confirmation_sample = None
+        # A deliberate storage boundary preserves all samples of this chunk.
+        self._max_duration_reached = False
+        sidecar = self._build_event_and_sidecar(termination_reason="continuation", is_truncated=False)
+        self.start_capture(
+            stream_info=stream,
+            first_on_sample=boundary,
+            confirmation_sample=boundary,
+            trigger_sample=boundary,
+            detected_start_sample=boundary,
+            detector_mode=sidecar.detector_mode,
+            monitored_band_hz=sidecar.monitored_band_hz,
+            noise_provenance=sidecar.noise_provenance,
+            noise_valid=sidecar.noise_valid,
+            boundary_uncertainty=sidecar.boundary_uncertainty_samples,
+            decision_horizon=horizon,
+            continuation_of=sidecar.event_id,
+        )
+        return sidecar
 
     def update_active(self, horizon: int) -> None:
         """Update active event collection with new samples up to logical decision horizon."""
@@ -406,6 +443,7 @@ class EventAssembler:
             event=event,
             features=None,
             reopened_count=self._reopened_count,
+            continuation_of=self._continuation_of,
         )
 
         # Reset active state
