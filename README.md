@@ -181,6 +181,15 @@ Open **Wideband** in `run_signalx_demo.bat`. The **Simultaneous-signal demo**
 shows BPSK, QPSK, and LTE together in a 5 MS/s capture. You can also open a
 `.cf32` or `.npy` recording or start a live Pluto receive session.
 
+Use **Selected row**, **Snapshot average**, or **Max hold** to choose the
+spectrum trace. **Peak search** places a marker on the strongest visible bin.
+Drag the marker after using **Set delta ref** to measure frequency and level
+differences. The selected waterfall row provides channel power and 99% occupied
+bandwidth inside the shaded band. **Upper limit** tests the displayed trace
+within that band, and **Export CSV** saves the trace and its sample coordinates.
+See [the spectrum analyzer architecture](SPECTRUM_ANALYZER_ARCHITECTURE.md) for
+the vendor comparison, measurement definitions, and live coverage limits.
+
 Click the waterfall to select a time and frequency. Drag the shaded band edges
 on the spectrum, then click **Analyze selected channel**. The receiver shifts
 and filters that band before resampling it. Select 220–500 kHz around a
@@ -194,6 +203,26 @@ view supports selecting rates above 1.92 MS/s. Live throughput at those rates
 depends on the Pluto connection and host. Use separate selections for signals
 with disjoint spectra. Overlapping spectra within one selected channel remain
 mixed in the isolated IQ.
+
+#### Pulse Analysis and Deep Analysis
+
+Run `run_signalx_demo.bat` and open **Pulse Analysis**. Select **Pulse demo**, a
+Wideband snapshot, or an IQ file. Choose a detected pulse in the table to see
+its power, frequency, phase, and spectrum. Turn off **Auto threshold** to set a
+detection level and use **Detect pulses** to re-run the measurement.
+
+Open **Deep Analysis** and select **Connect Pluto** to record incoming IQ. Choose
+a duration, select **Record IQ**, and save the SigMF recording. You can also
+select **Pulsed demo stream** as a recording source without an SDR. Keep the
+`.sigmf-meta` and `.sigmf-data` files together. **Open IQ** also accepts raw
+`.cf32` and complex `.npy` files with a supplied sample rate.
+
+Scroll to zoom the waterfall and drag to pan. The display recalculates spectra
+from the original IQ as the view changes. Move or resize the highlighted
+rectangle to update the selected spectrum, power trace, and IQ scatter. Use
+**Send selection to Pulse Analysis** to measure pulses in that slice.
+See [the analysis architecture](SIGNAL_ANALYSIS_ARCHITECTURE.md) for the vendor
+references, measurement definitions, and recording format.
 
 #### Live UDP loopback
 
@@ -249,12 +278,15 @@ python benchmarks/verify_lte_install.py
 ### 7.5 Classifying a Recorded Waveform
 
 Use `rf-classify` to inspect a positioned `.npy` or little-endian `.cf32` IQ
-observation. The standalone profile uses a trained checkpoint and requires
-8.192 ms of contiguous IQ. At 1.92 or 2 MS/s, `--profile auto` checks for LTE
+observation. The legacy standalone checkpoint requires 8.192 ms of
+contiguous IQ after rate conversion. At 1.92 or 2 MS/s, `--profile auto` checks for LTE
 when the observation is at least 80 ms. Repeated, timing-consistent PSS/SSS
 matches establish the LTE classification and enable PBCH decoding for the
 selected cell. The result includes an `lte_mib` only when BCH CRC validation
 succeeds. Supply `--model` to enable standalone classification in auto mode.
+Explicit LTE analysis also accepts captures from 6 ms and requires a valid MIB
+for captures shorter than 80 ms. The streaming CLI defaults to the FDD field
+profile with a ±52.5 kHz carrier search.
 
 ```powershell
 rf-classify --input data/lte_samples/f1860_s1.92_1s_strong.cf32 --sample-rate 1920000 --profile lte
@@ -268,6 +300,108 @@ objects. See the [classification plan](MODULATION_INTEGRATION_PLAN.md) for the
 qualification criteria and capture profile, and the
 [evaluation report](MODULATION_INTEGRATION_RESULTS.md) for the tested SNR
 levels and approved routes.
+
+#### Over-the-air modulation candidate
+
+The OTA-only candidate estimates modulation in isolated channels and uses up
+to 32,768 contiguous IQ samples for its initial decision. At 2 MS/s, a rejected
+estimate can use 131,072 contiguous IQ samples for a QPSK retry. The retry uses
+an amplitude statistic to check for weak signal evidence before applying the
+channel filter. The SignalX demo launcher loads the local OTA checkpoint when
+available. In Spectrum, select a channel wide enough to enclose the signal.
+The narrow FSK path supports selections down to 400 Hz when the capture
+contains enough samples. Spectrum
+and the CLI read the sample rate from SigMF metadata. Provide the original
+sample rate for raw CF32 and NumPy recordings.
+
+```powershell
+& .venv-amc/Scripts/python.exe -m signal_processing.classification.waveform_cli --input capture.cf32 --sample-rate 2000000 --profile standalone --model output/ota_retrain/ota_only_improved/model.joblib
+$env:SIGNALX_AMC_CHECKPOINT = "output/ota_retrain/ota_only_improved/model.joblib"
+.\run_signalx_demo.bat
+```
+
+The launcher’s OTA checkpoint enables standalone symbol and bit recovery for
+BPSK, QPSK, 8-PSK, square 16/64-QAM, binary FSK, and GMSK. A standalone
+route requires burst-level recovery evidence. The CLI includes a `demodulation`
+object with the recovered baud rate, carrier offset, bit count, and
+`packed_bits_hex`. The last byte is zero-padded when necessary. `bit_mapping`
+and `phase_ambiguity` describe the hard decisions and any unresolved rotations
+or polarity. `clock_source` identifies blind acquisition and protocol-assisted
+synchronization. AIS, Fine Offset WN34, and Oregon WMR500 frames appear in `packets`
+when their checks pass. `symbol_recovery_failed` retains the modulation
+estimate for additional inspection.
+
+For a single isolated channel, the adaptive replay CLI can keep the first
+verified modulation route for the rest of a detected signal. The measured-quiet
+profile links adjacent chunks when a long capture reaches the storage limit.
+The receiver can retry acquisition until it verifies a route. It then reuses
+that route across linked chunks and clears it at signal end or when the IQ
+stream is interrupted.
+
+```powershell
+python -m signal_processing.runtime.adaptive_cli --input capture.cf32 --sample-rate 2000000 --quiet-reference quiet.cf32 --standalone-model output/ota_retrain/ota_only_improved/model.joblib --demod-jsonl routed.jsonl --enforce-acquisition
+```
+
+Each output record includes a signal ID, sample interval, route, classifier-use
+flag, and recovery result. PSK and square QAM preserve carrier, filter, and
+symbol clock state after native acquisition. The tracker can bridge weak phase
+observations and check nearby sampling times before reacquiring on the same
+route. `clock_source` reports `tracked` or `blind`. A new blind lock can change
+the unresolved phase ambiguity. Weak QPSK in a single IQ stream can use a
+filter estimated from the quiet spectrum when noise varies across the band.
+AIS recovery can retry with a narrower filter and requires a valid CRC.
+The CLI publishes output as captures become available.
+
+Use `--auto-quiet` in place of `--quiet-reference` to estimate quiet power
+from the first 750 ms. Calibration excludes high-power outlier windows, and
+replay still starts at the first input sample. Supply a separate quiet recording
+when the input starts with a sustained signal and contains little quiet IQ.
+
+For a recording with multiple narrow carriers, `--auto-channelize` discovers
+occupied bands from overlapping raw IQ windows. Each new band receives the
+recent IQ that led to its discovery, then keeps its own filter, detector and
+demodulation route. Give the CLI the original recording rate.
+
+```powershell
+python -m signal_processing.runtime.adaptive_cli --input raw.cf32 --sample-rate 250000 --auto-quiet --auto-channelize --pulse-window-us 2000 --standalone-model output/ota_retrain/ota_only_improved/model.joblib --demod-jsonl narrowband.jsonl --enforce-acquisition
+```
+
+The summary shows the discovered frequency offsets and channel sample rates.
+Routed sample indices are on the identified channel's sample grid. A busy
+capture can fill the paced demodulation queue even when raw sample acquisition
+keeps up.
+
+#### Pulse detection and repetition measurements
+
+Pass `--pulse-jsonl` to measure individual pulses and track their rising edges.
+Use a quiet recording from the same sample rate and receiver settings.
+
+```powershell
+python -m signal_processing.runtime.adaptive_cli --input raw.cf32 --sample-rate 1000000 --quiet-reference quiet.cf32 --pulse-window-us 96 --pulse-min-width-us 128 --pulse-jsonl pulses.jsonl --offline
+```
+
+Pulse records contain arrival time, half-power width, SNR, and the observed
+PRI and PRF since the previous complete pulse. The median PRF and PRI jitter
+use up to eight intervals per channel and reset after input gaps. Adjust the
+integration window for the pulse duration and sample rate. Short windows have
+less noise averaging, and long windows can join closely spaced pulses.
+
+#### Full-band LTE SIB1 and weak-burst detection
+
+The full-band LTE file receiver can decode SIB1 on a centered FDD capture
+with enough bandwidth for the cell's resource grid. Install the `sib1` extra
+for ASN.1 parsing and use an environment with the native srsRAN Turbo decoder.
+The OTA path checks the PDCCH grant CRC and PDSCH transport block CRC before
+showing decoded SIB1 fields.
+
+```powershell
+python -m signal_processing.lte.sib1_ota --input full_band.cf32 --sample-rate 30720000
+python -m signal_processing.runtime.adaptive_cli --input capture.cf32 --sample-rate 2000000 --quiet-reference quiet.cf32 --enforce-acquisition
+```
+
+The measured-quiet detector uses about 8 ms of integration. Supply a preceding
+quiet IQ recording made with the same sample rate and receiver settings. The
+OTA replay measured detection on long recorded bursts near −5 dB.
 
 ## 8. Requirements Traceability Matrix
 

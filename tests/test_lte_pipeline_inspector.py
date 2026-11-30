@@ -94,7 +94,7 @@ def test_full_pipeline_inspection():
     """Verify full pipeline execution wrapper returns complete structure."""
     iq = waveform(pci=174, ports=1, frames=4, rate=2_000_000.0, cfo=0.0, snr_db=25.0)
     inspector = LTEStepInspector(sample_rate_hz=2_000_000.0)
-    res = inspector.process_full_inspection(iq)
+    res = inspector.process_full_inspection(iq, synthetic_sib1=True)
 
     assert isinstance(res, PipelineInspectionResult)
     assert res.success is True
@@ -107,6 +107,9 @@ def test_full_pipeline_inspection():
     assert res.step8.crc24a_valid is True
     assert len(res.step8.operator_name) > 0
     assert len(res.step8.raw_bits) == 120
+
+    step8 = inspector.inspect_step8_sib1(iq, res.step4, res.step7)
+    assert not step8.has_sib1 and not step8.crc24a_valid
 
 
 def test_synthetic_stream_source_and_runner():

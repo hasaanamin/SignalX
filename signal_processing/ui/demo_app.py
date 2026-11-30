@@ -36,11 +36,12 @@ from PyQt6.QtWidgets import (
 from scipy.signal import welch
 
 from signal_processing.classification.waveform_features import (
-    SAMPLE_RATE,
+    SymbolPreview,
     frequency_preview,
     symbol_preview,
 )
 from signal_processing.ui import demo_data as data
+from signal_processing.ui.analysis_pages import DeepAnalysisPage, PulseAnalysisPage
 from signal_processing.ui.wideband_page import WidebandPage
 
 MUTED = "#9fb1c4"
@@ -49,7 +50,7 @@ GOLD = "#f7c674"
 LILAC = "#aeb4fa"
 GREEN = "#80dfae"
 ROUTE_NAMES = {value: title for title, value in data.MODULATIONS}
-ROUTE_NAMES.update({"noise": "Noise", "16qam": "16-QAM"})
+ROUTE_NAMES.update({"noise": "Noise", "16qam": "16-QAM", "64qam": "64-QAM"})
 
 STYLE = """
 QWidget { background: #0b141e; color: #e9f0f7; font: 14px "Segoe UI"; }
@@ -291,7 +292,7 @@ class SignalXDemo(QMainWindow):
             ("Spectrum & waterfall", "Sync correlation (PSS)", "PBCH constellation"), "LTE results",
         )
         self._add_waterfall()
-        self._add_file_picker(self.lte, data.LTE_RATES)
+        self._add_file_picker(self.lte, data.LTE_FILE_RATES)
         self.detector = ScenarioPage(
             data.DETECTOR_RECORDS, "Detect bursts",
             ("Buffer IQ", "Track noise", "Detect energy", "Segment bursts", "Extract features"),
@@ -321,6 +322,11 @@ class SignalXDemo(QMainWindow):
         self.detector.detail_select.currentIndexChanged.connect(self._render_capture)
         self.wideband = WidebandPage(plot_widget)
         self.tabs.insertTab(0, self.wideband, "Wideband")
+        self.pulse_analysis = PulseAnalysisPage(plot_widget, self.wideband)
+        self.deep_analysis = DeepAnalysisPage(plot_widget, self.wideband)
+        self.tabs.insertTab(1, self.pulse_analysis, "Pulse Analysis")
+        self.tabs.insertTab(2, self.deep_analysis, "Deep Analysis")
+        self.deep_analysis.selectionReady.connect(self._inspect_selection_pulses)
         self.tabs.setCurrentWidget(self.lte)
         self.tabs.addTab(self._qualification_page(), "Validation")
         self.tabs.currentChanged.connect(self._open_tab)
@@ -407,6 +413,10 @@ class SignalXDemo(QMainWindow):
         page = self.tabs.currentWidget()
         if page in self.pages and page.result is None and not page.pending:
             self.run_example(page)
+
+    def _inspect_selection_pulses(self, capture):
+        self.tabs.setCurrentWidget(self.pulse_analysis)
+        self.pulse_analysis.show_capture(capture)
 
     def _add_file_picker(self, page, rates):
         page.file_index = page.source.count()
@@ -574,8 +584,11 @@ class SignalXDemo(QMainWindow):
             result = data.classify_recording(*source)
         row, iq, decision = result
         route = decision.demodulation_route
+        demod = decision.demodulation
         if route in ("2fsk", "gmsk"):
             row["frequency_preview"] = frequency_preview(iq, row["rate"])
+        elif demod is not None and demod.symbols is not None:
+            row["symbol_preview"] = SymbolPreview(demod.symbols, demod.carrier_offset_hz, demod.symbol_rate_baud)
         elif route:
             row["symbol_preview"] = symbol_preview(iq, row["rate"], route)
         return result
@@ -706,8 +719,14 @@ class SignalXDemo(QMainWindow):
                           f'PHICH           {fields["phich_duration"]} / {fields["phich_resource"]}',
                           f'Frame start     {position["numerator"] / position["denominator"]:,.1f} samples',
                           f'Combined frames {mib["combined_frames"]}',
-                          "MIB bits        " + "".join(map(str, fields["payload_bits"])),
-                          "", "SIB1            Use the synthetic lab case"]
+                          "MIB bits        " + "".join(map(str, fields["payload_bits"]))]
+                if result.ota_sib1:
+                    sib = result.ota_sib1[0]
+                    lines += ["", "SIB1            CRC-24A passed", f"PLMN            {', '.join(sib.plmn_ids)}",
+                              f"TAC             0x{sib.tracking_area_code:04X}",
+                              f"ECI             0x{sib.cell_identity:07X}", f"Band            {sib.frequency_band}"]
+                else:
+                    lines += ["", "SIB1            No CRC-valid full-band message"]
             elif decision.reason:
                 lines += [decision.reason]
             page.detail.setPlainText("\n".join(lines))
@@ -992,6 +1011,7 @@ class SignalXDemo(QMainWindow):
             snr = "Noise-only control" if row["label"] == "noise" else f'+{row["snr_db"]:g} dB nominal'
             source = f"Synthetic input · {snr}"
         route = ROUTE_NAMES.get(decision.demodulation_route)
+        demod = decision.demodulation
         page.summary.setText(f"Signal identified as {route}" if route else "No receiver route selected")
         page.context.setText(source if route else f"{source}\n{decision.reason or ''}".rstrip())
         page.detail.setPlainText("\n".join((
@@ -1003,6 +1023,8 @@ class SignalXDemo(QMainWindow):
             f"Modulation   {decision.modulation or '—'}",
             f"Route        {decision.demodulation_route or '—'}",
             f"Status       {decision.status}",
+            *((f"Symbol rate  {demod.symbol_rate_baud:g} Bd", f"Bits         {demod.bit_count:,}",
+               f"Packets      {len(demod.packets)} CRC-valid") if demod else ()),
             f'Checkpoint   {row["checkpoint"]}',
             f"Model SHA    {decision.model_sha256[:16]}…" if decision.model_sha256 else "",
             "", decision.reason or "Decision met the checkpoint route gate.",
@@ -1017,7 +1039,7 @@ class SignalXDemo(QMainWindow):
             page.chart_note.setText(note)
             self._scatter(page.plot, iq.real[::4], iq.imag[::4])
         elif frequency is not None:
-            time_ms = (np.arange(len(frequency)) + 2.5) * (1000 / SAMPLE_RATE)
+            time_ms = (np.arange(len(frequency)) + 2.5) * (1000 / rate)
             page.plot.plot(time_ms, frequency / 1000, pen=pg.mkPen(CYAN, width=1.6))
             page.plot.setXRange(0, .65, padding=0)
             message = ("Binary FSK switches between two frequency levels."
@@ -1038,6 +1060,10 @@ class SignalXDemo(QMainWindow):
                   symbolBrush=pg.mkBrush(88, 221, 220, 125))
 
     def closeEvent(self, event):
+        if self.deep_analysis.recording_in_progress:
+            self.footer_status.setText("IQ recording is still in progress. Stop it in Deep Analysis or let it finish.")
+            event.ignore()
+            return
         self.closing = True
         if any(page.pending for page in self.pages):
             self.footer_status.setText("Waiting for the current analysis to finish before closing")
@@ -1045,6 +1071,8 @@ class SignalXDemo(QMainWindow):
             return
         if self.studio is not None:
             self.studio.close()
+        self.deep_analysis.shutdown()
+        self.pulse_analysis.shutdown()
         self.wideband.shutdown()
         self.executor.shutdown(wait=False, cancel_futures=True)
         super().closeEvent(event)
