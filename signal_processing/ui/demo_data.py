@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from os import environ
 from pathlib import Path
 
 import numpy as np
@@ -11,11 +12,12 @@ from scipy.fft import fft, fftfreq, fftshift
 
 from signal_processing.classification.receiver import (
     LTE_RATES,
+    LTE_MIN_MS,
     Classification,
     WaveformClassifier,
-    observation_samples,
 )
 from signal_processing.classification.waveform_features import SAMPLE_RATE, WINDOW
+from signal_processing.lte.sib1_ota import SIB1Decode, central_lte_iq, decode_sib1
 from signal_processing.lte.synth import waveform
 from signal_processing.lte.turbo import is_srsran_available
 from signal_processing.ui.lte_pipeline_inspector import LTEStepInspector, Step3Result, Step8Result
@@ -25,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LTE_FILE = ROOT / "data/lte_samples/f1860_s1.92_1s_strong.cf32"
 WAVEFORMS = ROOT / "output/waveform_classifier"
 MODULATION_RATES = (SAMPLE_RATE, *LTE_RATES)
+LTE_FILE_RATES = (*LTE_RATES, 3_840_000, 7_680_000, 15_360_000, 23_040_000, 30_720_000)
 DETECTOR_RECORDS = (
     ("Sequential bursts", "sequential"),
     ("Overlapping emitters", "overlap_separated"),
@@ -60,6 +63,7 @@ class LTEExample:
     decision: Classification | None = None
     sib: Step8Result | None = None
     center_mhz: float | None = None
+    ota_sib1: tuple[SIB1Decode, ...] = ()
 
 
 def _spectrum_history(iq, rate):
@@ -97,20 +101,23 @@ def _read_iq(path, count, *, start_sample=0):
 
 def lte_example(path=LTE_FILE, rate=1_920_000, *, center_mhz=None):
     """Analyze at most one second of an LTE recording."""
-    if rate not in LTE_RATES:
-        raise ValueError("Choose a recording sampled at 1.92 or 2 MS/s.")
-    iq = _read_iq(path, rate)
-    if len(iq) < rate * 80 // 1000:
-        raise ValueError("LTE analysis requires at least 80 ms of IQ samples.")
-    decision = WaveformClassifier().classify_iq(iq, rate, capture_id=path.name, profile="lte")
-    inspector = LTEStepInspector(rate)
+    if rate not in LTE_FILE_RATES:
+        raise ValueError("Choose a supported LTE file sample rate.")
+    wide = rate not in LTE_RATES
+    iq = _read_iq(path, rate // 4 if wide else rate)
+    if len(iq) < rate * LTE_MIN_MS // 1000:
+        raise ValueError(f"LTE analysis requires at least {LTE_MIN_MS} ms of IQ samples.")
+    center_rate = 1_920_000 if wide else rate
+    center_iq = central_lte_iq(iq, rate) if wide else iq
+    decision = WaveformClassifier().classify_iq(center_iq, center_rate, capture_id=path.name, profile="lte")
+    inspector = LTEStepInspector(center_rate)
     # Align diagnostic views to the production receiver's verified PBCH epoch.
     mib = decision.lte_mib
     diagnostic_start = 0
     if mib:
         position = mib["input_frame_start"]
         diagnostic_start = max(0, position["numerator"] // position["denominator"] - 1920)
-    prepared = inspector.inspect_step2_preprocessing(iq[diagnostic_start:diagnostic_start + 80_000])
+    prepared = inspector.inspect_step2_preprocessing(center_iq[diagnostic_start:diagnostic_start + 80_000])
     pss = inspector.inspect_step3_pss(prepared.raw_iq_filtered)
     sss = inspector.inspect_step4_sss(prepared.raw_iq_filtered, pss)
     constellation = None
@@ -118,8 +125,15 @@ def lte_example(path=LTE_FILE, rate=1_920_000, *, center_mhz=None):
         slot = inspector.inspect_step5_slot_grid(prepared.raw_iq_filtered, pss, sss)
         channel = inspector.inspect_step6_channel(slot, sss)
         constellation = (channel.soft_symbols_i, channel.soft_symbols_q)
+    sib1 = ()
+    if wide and mib:
+        try:
+            sib1 = decode_sib1(iq, rate, mib)
+        except ModuleNotFoundError as exc:
+            if not (exc.name or "").startswith("pycrate"):
+                raise
     return LTEExample(path.name, rate, _spectrum_history(iq, rate), pss, constellation,
-                      decision=decision, center_mhz=center_mhz)
+                      decision=decision, center_mhz=center_mhz, ota_sib1=sib1)
 
 
 def detector_example(scenario):
@@ -140,7 +154,7 @@ def sib1_example():
         raise RuntimeError("The srsRAN native FEC library is unavailable")
     iq = waveform(pci=42, ports=2, frames=4, rate=2_000_000.0,
                   onset=400, cfo=0, snr_db=20)
-    inspection = LTEStepInspector().process_full_inspection(iq, sample_rate_hz=2_000_000.0)
+    inspection = LTEStepInspector().process_full_inspection(iq, sample_rate_hz=2_000_000.0, synthetic_sib1=True)
     result = inspection.step8
     if result is None or not result.has_sib1 or not result.crc24a_valid:
         raise RuntimeError("The synthetic SIB1 round trip did not pass CRC-24A")
@@ -179,16 +193,18 @@ def modulation_example(label):
 
 def classify_recording(path, rate):
     """Classify the first supported standalone window in a local recording."""
-    count = observation_samples(rate, profile="standalone")
+    configured = environ.get("SIGNALX_AMC_CHECKPOINT")
+    checkpoint = Path(configured) if configured else WAVEFORMS / "positive_snr_release" / "model.joblib"
+    classifier = WaveformClassifier(checkpoint)
+    count = classifier.capture_samples(rate, profile="standalone")
     if count is None:
         raise ValueError("Choose a recording sampled at 1, 1.92 or 2 MS/s.")
     iq = _read_iq(path, count)
-    if len(iq) != count:
-        raise ValueError(f"Modulation analysis needs at least {count:,} contiguous IQ samples.")
-    checkpoint = "positive_snr_release"
-    classifier = WaveformClassifier(WAVEFORMS / checkpoint / "model.joblib")
+    minimum = classifier.minimum_standalone_samples if classifier.uses_ota_features else count
+    if len(iq) < minimum:
+        raise ValueError(f"Modulation analysis needs at least {minimum:,} contiguous IQ samples.")
     decision = classifier.classify_iq(iq, rate, capture_id=path.name, profile="standalone")
-    return dict(label=None, source="Local recording", parent=path.name, checkpoint=checkpoint, rate=rate), iq, decision
+    return dict(label=None, source="Local recording", parent=path.name, checkpoint=checkpoint.parent.name, rate=rate), iq, decision
 
 
 def qualification_evidence():

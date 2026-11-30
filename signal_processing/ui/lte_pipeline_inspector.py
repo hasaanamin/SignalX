@@ -677,14 +677,16 @@ class LTEStepInspector:
         filtered_iq: np.ndarray,
         step4: Step4Result,
         step7: Step7Result,
+        *,
+        synthetic_fixture: bool = False,
     ) -> Step8Result:
         """Step 8: PCFICH CFI extraction, PDCCH, 3GPP Turbo PDSCH decoding (srsRAN C), and SIB1 parsing."""
-        if not step7.crc_valid:
+        if not synthetic_fixture or not step7.crc_valid:
             return Step8Result(
                 cfi=0,
                 pcfich_confidence=0.0,
                 has_sib1=False,
-                operator_name="Waiting for MIB / Radio Frame Sync...",
+                operator_name="Full-band SIB1 decode required",
                 plmn_id="---",
                 mcc="---",
                 mnc="---",
@@ -766,7 +768,7 @@ class LTEStepInspector:
             decoded_payload, crc_valid = decode_pdsch_transport_block(rx_llr, tbs, rv_idx=0)
         else:
             decoded_payload = sib_bits
-            crc_valid = True
+            crc_valid = False
 
         # 4. Parse unpacked SIB1 bitstream
         obs = parse_sib1_bits(
@@ -777,12 +779,14 @@ class LTEStepInspector:
             cfi=2,
             start_rb=0,
             num_rbs=num_rbs,
+            crc_valid=crc_valid,
+            synthetic_fixture=True,
         )
 
         return Step8Result(
             cfi=2,
             pcfich_confidence=1.0,
-            has_sib1=True,
+            has_sib1=crc_valid,
             operator_name=obs.operator_name,
             plmn_id=f"{obs.mcc}-{obs.mnc}",
             mcc=obs.mcc,
@@ -801,7 +805,7 @@ class LTEStepInspector:
         )
 
     def process_full_inspection(
-        self, iq: np.ndarray, sample_rate_hz: Optional[float] = None
+        self, iq: np.ndarray, sample_rate_hz: Optional[float] = None, *, synthetic_sib1: bool = False
     ) -> PipelineInspectionResult:
         """Run all steps end-to-end and package into a complete inspection result."""
         if sample_rate_hz is not None and sample_rate_hz != self.sample_rate_hz:
@@ -828,7 +832,7 @@ class LTEStepInspector:
         step5 = self.inspect_step5_slot_grid(step2.raw_iq_filtered, step3, step4)
         step6 = self.inspect_step6_channel(step5, step4)
         step7 = self.inspect_step7_mib_decode(step5, step4)
-        step8 = self.inspect_step8_sib1(step2.raw_iq_filtered, step4, step7)
+        step8 = self.inspect_step8_sib1(step2.raw_iq_filtered, step4, step7, synthetic_fixture=synthetic_sib1)
 
         success = step7.crc_valid
         if success:
@@ -839,7 +843,7 @@ class LTEStepInspector:
                 f"Antennas={step7.antenna_ports}, CFO={step5.total_cfo_hz:+.1f} Hz"
             )
             if step8.has_sib1:
-                summary += f" | SIB1 Decoded: {step8.operator_name} (PLMN {step8.plmn_id}, TAC {step8.tracking_area_code}) via srsRAN C"
+                summary += f" | Synthetic SIB1 fixture verified (PLMN {step8.plmn_id})"
         else:
             summary = (
                 f"PSS Metric: {step3.peak_metric:.3f}, SSS Metric: {step4.sss_metric:.3f}. "
@@ -981,7 +985,7 @@ class ContinuousStreamRunner:
                             if self.udp_source is not None else None)
         self._stream_info = (self.udp_source.stream if self.udp_source is not None
                              else StreamInfo("live-lte", "live-rx", self.sample_rate_hz))
-        config = LTESyncConfig(input_sample_rate_hz=self.sample_rate_hz)
+        config = LTESyncConfig.field(self.sample_rate_hz)
         cadence = "bch_block" if self.udp_source is not None else "every_frame"
         self._receiver = LTEBroadcastReceiver(self._stream_info, config, decode_cadence=cadence)
         self._lock = threading.Lock()

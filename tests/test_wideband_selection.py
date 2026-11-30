@@ -39,4 +39,4 @@ def test_selecting_lte_out_of_simultaneous_signals_yields_crc_verified_mib():
     assert result.decision.pci == 42
     assert result.decision.lte_mib["crc_valid"]
     with pytest.raises(ValueError, match="earlier time"):
-        ChannelAnalyzer().analyze(capture, 280, 450_000, 1_750_000)
+        ChannelAnalyzer().analyze(capture, 298, 450_000, 1_750_000)

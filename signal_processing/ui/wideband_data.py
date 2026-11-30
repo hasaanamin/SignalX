@@ -3,12 +3,15 @@
 from collections import deque
 from dataclasses import dataclass
 from functools import cached_property
+from os import environ
+from pathlib import Path
 from threading import Event, Lock, Thread
 
 import numpy as np
 from scipy.fft import fft, fftfreq, fftshift
 from scipy.signal import firwin2, resample_poly, upfirdn
 
+from signal_processing.capture.iq_recording import IQRecorder, open_sigmf
 from signal_processing.channelization import isolate_band
 from signal_processing.classification.receiver import (
     LTE_MIN_MS,
@@ -28,6 +31,9 @@ CAPTURE_RATES = (1_000_000, 1_920_000, 2_000_000, 2_400_000, 3_840_000, 4_000_00
 LIVE_RATES = tuple(rate for rate in CAPTURE_RATES if rate >= 1_920_000)
 CHANNEL_LTE_RATE = 1_920_000
 AMC_WIDTH = (220_000, 500_000)
+OTA_AMC_WIDTH = (100_000, 1_000_000)
+NARROW_FSK_MINIMUM_HZ = 400
+NARROW_FSK_RATES = (4_000, 8_000, 16_000, 25_000, 50_000, 100_000, 200_000)
 LTE_WIDTH = (1_200_000, 1_800_000)
 FFT_SIZE = 1024
 
@@ -47,6 +53,9 @@ class Spectrum:
     frequency_hz: np.ndarray
     row_times_ms: np.ndarray
     power_db: np.ndarray
+    power_linear: np.ndarray
+    average_db: np.ndarray
+    max_hold_db: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -67,13 +76,29 @@ def preview(capture):
     stride = max(1, (frames_per_row + 7) // 8)
     window = np.hanning(FFT_SIZE).astype(np.float32)
     spectra = fft(frames[:, ::stride] * window, axis=-1)
-    power = np.square(np.abs(spectra)).mean(axis=1) / (capture.rate_hz * np.square(window).sum())
+    normalization = capture.rate_hz * np.square(window).sum()
+    with np.errstate(over="ignore", invalid="ignore"):
+        frame_power = np.square(np.abs(spectra))
+        power = fftshift(frame_power.mean(axis=1), axes=-1) / normalization
+    if not np.isfinite(power).all():
+        raise ValueError("The IQ samples exceed the numeric range of the spectrum preview.")
+    average = power.mean(axis=0, dtype=np.float64)
+    maximum = fftshift(frame_power.max(axis=(0, 1))) / normalization
     frequencies = fftshift(fftfreq(FFT_SIZE, d=1 / capture.rate_hz))
     times = np.arange(rows + 1) * frames_per_row * FFT_SIZE * (1000 / capture.rate_hz)
-    return Spectrum(frequencies, times, 10 * np.log10(np.maximum(fftshift(power, axes=-1), 1e-20)))
+    return Spectrum(frequencies, times, _display_db(power), power,
+                    _display_db(average), _display_db(maximum))
+
+
+def _display_db(power):
+    return 10 * np.log10(np.maximum(power, 1e-20))
 
 
 def recording(path, rate_hz, start_seconds):
+    if path.suffix.lower() == ".sigmf-meta":
+        iq, rate, origin, center = open_sigmf(path)
+        start = round(start_seconds * rate)
+        return Capture(path.name, rate, iq[start:start + rate], origin + start, center)
     start_sample = round(start_seconds * rate_hz)
     iq = _read_iq(path, rate_hz, start_sample=start_sample)
     return Capture(path.name, rate_hz, iq, start_sample)
@@ -101,16 +126,29 @@ def example():
     return Capture("Simultaneous BPSK, QPSK and LTE", rate, iq)
 
 
-def _prepare_channel(capture, time_ms, lower_hz, upper_hz):
+def _prepare_channel(capture, time_ms, lower_hz, upper_hz, amc=None):
     width = upper_hz - lower_hz
     if capture.rf_bandwidth_hz is not None and max(abs(lower_hz), abs(upper_hz)) > capture.rf_bandwidth_hz / 2:
         raise ValueError("Select a band inside the configured Pluto RF bandwidth.")
-    if AMC_WIDTH[0] <= width <= AMC_WIDTH[1]:
-        rate = SAMPLE_RATE
+    adaptive = amc is not None and amc.uses_ota_features
+    amc_width = OTA_AMC_WIDTH if adaptive else AMC_WIDTH
+    transition = None
+    if adaptive and amc.narrow_fsk_samples and NARROW_FSK_MINIMUM_HZ <= width < amc_width[0]:
+        transition = .11 * width
+        rate = next(value for value in NARROW_FSK_RATES if value >= width + 2 * transition)
+        rate = min(rate, capture.rate_hz)
+        profile, guard = "standalone", None
+        count = minimum = amc.narrow_fsk_samples
+        if amc.uses_standalone_demodulation:
+            count = max(count, min(32768, rate // 8))
+        max_ms = count * 1000 / rate
+    elif amc_width[0] <= width <= amc_width[1]:
+        rate = 2 * SAMPLE_RATE if width > AMC_WIDTH[1] else SAMPLE_RATE
         profile = "standalone"
-        guard = (.37 * width, .46 * width)
-        max_ms = WINDOW * 1000 / rate
-        minimum = WINDOW
+        guard = None if adaptive else (.37 * width, .46 * width)
+        count = amc.capture_samples(rate, profile) if adaptive else WINDOW
+        max_ms = count * 1000 / rate
+        minimum = amc.minimum_standalone_samples if adaptive else WINDOW
     elif LTE_WIDTH[0] <= width <= LTE_WIDTH[1]:
         rate = CHANNEL_LTE_RATE
         profile = "lte"
@@ -118,14 +156,20 @@ def _prepare_channel(capture, time_ms, lower_hz, upper_hz):
         max_ms = LTE_WINDOW_MS
         minimum = rate * LTE_MIN_MS // 1000
     else:
-        raise ValueError("Select 220–500 kHz for modulation, or 1.20–1.80 MHz centered on an LTE carrier.")
+        low, high = (hz / 1000 for hz in amc_width)
+        if adaptive and amc.narrow_fsk_samples:
+            low = NARROW_FSK_MINIMUM_HZ / 1000
+        raise ValueError(f"Select {low:g}–{high:g} kHz for modulation, or 1.20–1.80 MHz centered on LTE.")
 
     start = max(0, round(time_ms * capture.rate_hz / 1000))
     # Filter extra IQ around the requested start so the observation has no FIR edge transient.
     padding = capture.rate_hz // 1000
+    if transition is not None:
+        padding = max(padding, round(8 * capture.rate_hz / transition))
     begin = max(0, start - padding)
     end = start + int(np.ceil(max_ms * capture.rate_hz / 1000)) + 2 * padding
-    filtered, leading = isolate_band(capture.iq[begin:end], capture.rate_hz, lower_hz, upper_hz, rate)
+    filtered, leading = isolate_band(capture.iq[begin:end], capture.rate_hz, lower_hz, upper_hz, rate,
+                                     transition_hz=transition)
     skip = max(0, (start - begin) * rate // capture.rate_hz - leading)
     filtered = filtered[skip:skip + round(max_ms * rate / 1000)]
     if len(filtered) < minimum:
@@ -137,22 +181,29 @@ def _prepare_channel(capture, time_ms, lower_hz, upper_hz):
 class ChannelAnalyzer:
     """Keep the existing classifiers warm on one analysis worker."""
 
+    def __init__(self, model_path=None):
+        configured = model_path or environ.get("SIGNALX_AMC_CHECKPOINT")
+        self._amc_path = (Path(configured) if configured else
+                          WAVEFORMS / "positive_snr_release" / "model.joblib")
+
     @cached_property
     def _amc(self):
-        checkpoint = WAVEFORMS / "positive_snr_release" / "model.joblib"
-        if not checkpoint.is_file():
-            raise ValueError(f"Standalone analysis requires the local checkpoint at {checkpoint}.")
-        return WaveformClassifier(checkpoint)
+        if not self._amc_path.is_file():
+            raise ValueError(f"Standalone analysis requires the local checkpoint at {self._amc_path}.")
+        return WaveformClassifier(self._amc_path)
 
     @cached_property
     def _lte(self):
         return WaveformClassifier()
 
     def analyze(self, capture, time_ms, lower_hz, upper_hz):
-        filtered, rate, source_time_ms, profile, guard = _prepare_channel(capture, time_ms, lower_hz, upper_hz)
+        wide = LTE_WIDTH[0] <= upper_hz - lower_hz <= LTE_WIDTH[1]
+        amc = None if wide else self._amc
+        filtered, rate, source_time_ms, profile, guard = _prepare_channel(
+            capture, time_ms, lower_hz, upper_hz, amc=amc)
         classifier = self._amc if profile == "standalone" else self._lte
         decision = classifier.classify_iq(filtered, rate, capture_id=capture.name,
-                                          profile=profile, noise_guard_hz=guard)
+                                            profile=profile, noise_guard_hz=guard, channelized=True)
         return ChannelAnalysis(rate, source_time_ms, decision)
 
 
@@ -170,6 +221,7 @@ class PlutoMonitor:
         self._blocks = deque(maxlen=self._limit)
         self._lock = Lock()
         self._stop = Event()
+        self._recorder = None
         self.error = None
         self._thread = Thread(target=self._receive, daemon=True, name="wideband-pluto")
         self._thread.start()
@@ -190,6 +242,9 @@ class PlutoMonitor:
                     next_sample = block.end_sample
                     with self._lock:
                         self._blocks.append(block)
+                        recorder = self._recorder
+                    if recorder is not None:
+                        recorder.offer(block)
             finally:
                 source.close()
         except SourceCancelled:
@@ -198,6 +253,22 @@ class PlutoMonitor:
         except Exception as exc:
             if not self._stop.is_set():
                 self.error = str(exc)
+        finally:
+            self._stop.set()
+            with self._lock:
+                if self._recorder is not None:
+                    self._recorder.finish(self.error or "Pluto stopped before recording finished.")
+
+    def start_recording(self, path, seconds):
+        with self._lock:
+            if self._stop.is_set():
+                raise ValueError(self.error or "Start Pluto before recording.")
+            if self._recorder is not None and not self._recorder.done.is_set():
+                raise ValueError("A Pluto recording is already in progress.")
+            queue_blocks = min(256, max(8, round(.5 * self.rate / self.factory.block_size)))
+            self._recorder = IQRecorder(path, self.rate, self.frequency, "Pluto SDR",
+                                        round(seconds * self.rate), queue_blocks=queue_blocks)
+            return self._recorder
 
     def snapshot(self, after_sample):
         with self._lock:
