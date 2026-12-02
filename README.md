@@ -133,15 +133,15 @@ To meet FAST School of Computing and international IT industry product standards
 - **`release/v1.0.0-mid-eval`**: Dedicated release staging branch for the FYP-1 mid-evaluation milestone.
 
 ### 6.2 GitHub Actions Continuous Integration (CI)
-The automated CI pipeline (`.github/workflows/ci.yml`) triggers on every push and pull request:
-1. **Linting & Code Style**: Syntax and compliance verification via `ruff` and `black`.
+The automated CI pipeline (`.github/workflows/ci.yml`) runs on project branch pushes and pull requests to `main` or `develop`.
+1. **Linting & Code Style**: Ruff syntax and correctness errors block CI. Full Ruff and Black reports identify style cleanup separately.
 2. **Multi-OS Test Matrix**: Runs full pytest test suites across **Ubuntu** and **Windows** on Python 3.12 and 3.13.
-3. **Native C Shared Library Build**: Cross-compiles the pinned srsRAN C Turbo and rate-matching engine (`gcc` on Linux, MSVC on Windows).
+3. **Native C Shared Library Build**: Builds the srsRAN FEC library with GCC on Linux and the srsRAN PSS adapter with MSVC on Windows.
 4. **DSP & Numerical Gate**: Compares Periodograms, Welch PSD, circular variance, and cumulants against independent SciPy references.
 5. **Over-The-Air Regression Gate**: Validates continuous synchronization and MIB decoding on reference OTA data.
 
 ### 6.3 GitHub Actions Continuous Delivery (CD)
-The automated CD pipeline (`.github/workflows/cd.yml`) triggers on version tags (`v*`):
+The CD pipeline (`.github/workflows/cd.yml`) builds artifacts on version tags or manual runs. Version-tag pushes also publish a GitHub release.
 1. **Python Distribution Packages**: Builds standard wheels (`.whl`) and source archives (`.tar.gz`).
 2. **Windows Standalone Portable Bundle**: Packages an out-of-the-box portable application zip including runners (`run_lte_ui.bat`), configurations, test data, and pre-compiled DLLs.
 3. **SHA-256 Checksums**: Automatically computes cryptographic hashes for supply chain security.
