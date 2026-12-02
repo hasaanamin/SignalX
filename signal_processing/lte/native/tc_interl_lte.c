@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "srsran/phy/common/phy_common.h"
 #include "srsran/phy/fec/cbsegm.h"

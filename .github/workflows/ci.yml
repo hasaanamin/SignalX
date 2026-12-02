@@ -96,7 +96,7 @@ jobs:
             signal_processing/lte/native/tc_interl_lte.c \
             signal_processing/lte/native/rm_turbo.c \
             signal_processing/lte/native/bit.c \
-            -o signal_processing/lte/native/srsran_fec.so
+            -Wl,--no-undefined -lm -o signal_processing/lte/native/srsran_fec.so
           ls -la signal_processing/lte/native/srsran_fec.so
 
       - name: Compile Native srsRAN PSS on Windows
