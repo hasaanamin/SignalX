@@ -82,7 +82,7 @@ jobs:
           Compress-Archive -Path "dist_portable\$distName\*" -DestinationPath "dist_portable\$distName.zip" -Force
           
           # Generate SHA256 Checksum
-          $hash = (Get-FileHash -Path "dist_portable\$distName.zip" -Algorithm SHA256).Hash
+          $hash = (Get-FileHash -Path "dist_portable\$distName.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $distName.zip" | Out-File -FilePath "dist_portable\SHA256SUMS.txt" -Encoding utf8
 
       - name: Upload Windows Bundle Artifact
