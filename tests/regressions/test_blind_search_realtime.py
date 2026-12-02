@@ -8,6 +8,67 @@ from signal_processing.core import StreamInfo
 from signal_processing.lte import LTESynchronizer, LTESyncConfig
 
 
+def test_two_ms_search_backends_agree_on_synchronization_and_crc_verified_mib():
+    pytest.importorskip('numba')
+    from signal_processing.core import IQBlock
+    from signal_processing.lte import LTEBroadcastReceiver
+    from tests.lte_pbch_fixture import waveform
+
+    stream = StreamInfo('2ms', 'fixture', 2_000_000.)
+    iq = waveform(42, ports=2, rate=2_000_000., frames=12, snr_db=8.)
+    outputs = []
+    for workers, prefilter in ((1, True), (2, None)):
+        receiver = LTEBroadcastReceiver(stream, LTESyncConfig.low_snr(2_000_000.),
+                                        fft_workers=workers, sync_backend='numba', decode_cadence='bch_block',
+                                        blind_prefilter=prefilter)
+        assert (receiver.execution['blind_prefilter'] is None) == (workers == 2)
+        batches = [receiver.process_block(IQBlock(stream, seq, start, None, iq[start:start+16384]))
+                   for seq, start in enumerate(range(0, len(iq), 16384))]
+        batches.append(receiver.flush())
+        sync = [(o.pci, o.state, o.input_frame_start) for batch in batches for o in batch.synchronization]
+        mibs = [(o.pci, o.input_frame_start, o.mib.payload_bits) for batch in batches for o in batch.mibs]
+        assert mibs and all(pci == 42 for pci, _, _ in mibs)
+        outputs.append((sync, mibs))
+    assert outputs[0] == outputs[1]
+
+
+def test_exact_ring_gate_matches_full_scores_at_the_inclusive_limit():
+    pytest.importorskip('numba')
+    from signal_processing.lte._native import _ring_has_peak, _ring_scores
+
+    rng = np.random.default_rng(62)
+    capacity, count = 32768, 137
+    powers = rng.uniform(size=(27, capacity))
+    energies = rng.uniform(.3, 1., capacity)
+    powers = np.concatenate((powers, powers[:, :count]), axis=1)
+    energies = np.concatenate((energies, energies[:count]))
+    start, stop = capacity - count // 2, capacity + count // 2
+    highest = _ring_scores(powers, energies, start, stop, 4, capacity).max()
+    assert _ring_has_peak(powers, energies, start, stop, capacity, highest)
+    assert not _ring_has_peak(powers, energies, start, stop, capacity, np.nextafter(highest, np.inf))
+
+
+def test_batched_no_cell_check_keeps_broadcast_history_contiguous_through_gap():
+    pytest.importorskip('numba')
+    from signal_processing.core import IQBlock
+    from signal_processing.lte import LTEBroadcastReceiver
+
+    rng = np.random.default_rng(4096)
+    stream = StreamInfo('gap', 'fixture', 2_000_000.)
+    receiver = LTEBroadcastReceiver(stream, LTESyncConfig.low_snr(), fft_workers=2, sync_backend='numba')
+    start = 0
+    for sequence in range(20):
+        loss = 12800 if sequence == 10 else 0
+        start += loss
+        iq = (rng.normal(size=12800) + 1j*rng.normal(size=12800)).astype(np.complex64)
+        batch = receiver.process_block(IQBlock(stream, sequence, start, None, iq, dropped_samples_before=loss))
+        assert not batch.synchronization and not batch.mibs
+        assert receiver._broadcast_history.end == receiver._processed
+        start += len(iq)
+    assert receiver.snapshot()['discontinuities'] == 1
+    assert not receiver.flush().mibs
+
+
 def _finalize_native_cycle_while_planning(send):
     try:
         import gc
@@ -119,13 +180,13 @@ def test_sparse_selection_clears_prior_scores_across_query_sizes():
                     if energy[j] > 0 and cutoffs[b,0]*projections[2*(b%3),j]
                     +cutoffs[b,1]*projections[2*(b%3)+1,j] >= cutoffs[b,2]]
         selected,b,p,n = _subspace_select(energy,projections,maxima,cutoffs,templates,count,
-                                         result,branches,positions,previous,*workspace[10:12])
+                                         result,branches,positions,previous,*workspace[7:9])
         assert list(zip(b[:n],p[:n])) == expected
         np.testing.assert_array_equal(selected,np.zeros_like(result))
         selected[b[:n],p[:n]] = rng.uniform(1,2,n)
 
 
-@pytest.mark.parametrize('backend',['scipy','fftw','fftw-python'])
+@pytest.mark.parametrize('backend',['scipy','fftw','fftw-python','fftw-parallel'])
 @pytest.mark.parametrize('repeats',[1,2,4,8])
 def test_power_history_wraps_preserve_all_branches_and_amplitudes(monkeypatch,backend,repeats):
     from signal_processing.lte import _fft_bank
@@ -133,12 +194,20 @@ def test_power_history_wraps_preserve_all_branches_and_amplitudes(monkeypatch,ba
     if backend.startswith('fftw'):
         pytest.importorskip('pyfftw')
         if backend == 'fftw-python':
-            monkeypatch.setattr(_fft_bank,'optional_bank',_fft_bank.FFTBank)
+            monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels, **_: _fft_bank.FFTBank(kernels))
+        elif backend == 'fftw-parallel':
+            from signal_processing.lte._fftw_native import _library
+            if _library() is None:
+                pytest.skip('Requires the Windows native FFTW backend')
     else:
-        monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels: None)
+        monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels, **_: None)
     config = dataclasses.replace(LTESyncConfig.native(low_snr=True),integration_half_frames=repeats)
-    receiver = LTESynchronizer(StreamInfo('wrap','oracle',1_920_000.),config,sync_backend='numba')
+    workers = 2 if backend == 'fftw-parallel' else 1
+    receiver = LTESynchronizer(StreamInfo('wrap','oracle',1_920_000.),config,
+                              sync_backend='numba',fft_workers=workers)
     assert receiver.execution['blind_fft_backend'] == ('fftw' if backend.startswith('fftw') else backend)
+    if backend == 'fftw-parallel':
+        assert receiver.execution['blind_fft_dispatch'] == 'numba-row-loop-parallel'
     rng = np.random.default_rng(271819)
     count = 3*receiver._power_ring_capacity+4096
     samples = (rng.normal(size=count)+1j*rng.normal(size=count)).astype(np.complex64)
@@ -206,9 +275,11 @@ def test_native_blind_kernels_are_ready_before_first_received_iq():
 
 
 @pytest.mark.parametrize('threshold',[.10,.22])
-def test_subspace_screen_keeps_every_qualifying_pss_branch(threshold):
-    config = dataclasses.replace(LTESyncConfig.native(low_snr=True),pss_threshold=threshold)
-    receiver = LTESynchronizer(StreamInfo('branches','oracle',1_920_000.),config,sync_backend='numba')
+@pytest.mark.parametrize('rate',[1_920_000.,2_000_000.])
+def test_subspace_screen_keeps_every_qualifying_pss_branch(threshold,rate):
+    config = dataclasses.replace(LTESyncConfig.low_snr(rate),pss_threshold=threshold)
+    receiver = LTESynchronizer(StreamInfo('branches','oracle',rate),config,sync_backend='numba',
+                              blind_prefilter=True)
     rng = np.random.default_rng(7893)
     size = 32*4096
     samples = (rng.normal(size=size)+1j*rng.normal(size=size)).astype(np.complex128)
@@ -315,14 +386,14 @@ def test_tone_to_real_lte_rebuilds_received_history_and_decodes(partition):
 def test_dense_narrowband_search_switches_once_to_exact_prepared_bank(monkeypatch,backend,frequency):
     from signal_processing.lte import _fft_bank
     if backend == 'scipy':
-        monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels: None)
+        monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels, **_: None)
     else:
         pytest.importorskip('pyfftw')
     receiver = LTESynchronizer(StreamInfo('tone','oracle',1_920_000.),
                               LTESyncConfig.native(low_snr=True),sync_backend='numba')
     allocation = receiver.snapshot()['search_power_allocation_bytes']
     plans = receiver._full_fft_bank
-    monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels: pytest.fail('live FFT planning'))
+    monkeypatch.setattr(_fft_bank,'optional_bank',lambda kernels, **_: pytest.fail('live FFT planning'))
     samples = np.exp(2j*np.pi*frequency*np.arange(40960)/1_920_000.)
     receiver._history.append(samples)
     receiver._buffer = receiver._history.view()

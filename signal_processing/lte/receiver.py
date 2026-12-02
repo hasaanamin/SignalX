@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections import OrderedDict, deque
 from fractions import Fraction
+import hashlib
 import threading
 
 import numpy as np
@@ -39,7 +40,7 @@ class LTESynchronizer:
     updates, not distinct RF bursts. LTEBroadcastReceiver adds PBCH/MIB decoding.
     """
 
-    def __init__(self, stream_info: StreamInfo, config: LTESyncConfig | None = None, *, search_backend='bounded', fft_workers=1, sync_backend='auto', blind_prefilter=True):
+    def __init__(self, stream_info: StreamInfo, config: LTESyncConfig | None = None, *, search_backend='bounded', fft_workers=1, sync_backend='auto', blind_prefilter=None):
         if not isinstance(stream_info, StreamInfo):
             raise TypeError("Expected StreamInfo")
         if search_backend not in ('bounded', 'reference'):
@@ -48,8 +49,19 @@ class LTESynchronizer:
             raise ValueError('Sync backend must be auto, numpy or numba')
         if type(fft_workers) is not int or not 1 <= fft_workers <= 4:
             raise ValueError('FFT workers must be an integer from 1 to 4')
-        if type(blind_prefilter) is not bool:
-            raise ValueError('blind_prefilter must be bool')
+        self._coarse_requested = type(blind_prefilter) is str and blind_prefilter == 'srsran'
+        self._coarse_search = None
+        self._coarse_active = False
+        self._coarse_promotions = 0
+        if self._coarse_requested:
+            blind_prefilter = False
+        if blind_prefilter is None:
+            # The input-rate channel filter concentrates no-cell noise in the
+            # sync band. The exact bank avoids dense projection refinement
+            # and expensive rebuilds during acquisition and reacquisition.
+            blind_prefilter = stream_info.sample_rate_hz != 2_000_000.
+        elif type(blind_prefilter) is not bool:
+            raise ValueError("blind_prefilter must be bool, 'srsran', or None")
         self._fft_workers = fft_workers
         self._search_backend = search_backend
         self._config = config or LTESyncConfig(input_sample_rate_hz=stream_info.sample_rate_hz)
@@ -57,7 +69,6 @@ class LTESynchronizer:
             raise StreamConsistencyError("Stream/configuration sampling rate mismatch")
         self._search_query_width = self.config.search_chunk_samples+2*self.config.timing_tolerance_samples+1
         self._initial_stream = self._stream = stream_info
-        self._channel = LTEChannel(stream_info.sample_rate_hz)
         self._pss = np.array([pss_sequence(n) for n in range(3)])
         self._symbols = np.array([sync_symbol(s) for s in self._pss])
         max_f, step = self.config.max_frequency_offset_hz, self.config.frequency_step_hz
@@ -69,6 +80,12 @@ class LTESynchronizer:
         self._kernels = templates[:, ::-1].conj()
         self._templates = templates
         self._templates_conjugate = templates.conj()
+        self._tracking_templates = (tuple(np.ascontiguousarray(self._templates_conjugate[nid::3])
+                                         for nid in range(3)) if self._coarse_requested else None)
+        if self._tracking_templates is not None:
+            shape = (3,self.config.integration_half_frames,64)
+            self._tracking_tags = np.empty(shape, np.int64)
+            self._tracking_statistics = np.empty((*shape,len(frequencies)+1))
         self._symbol_time = t
         self._smooth_kernel = np.ones(11)
         self._smooth_denominator = np.convolve(np.ones(31), self._smooth_kernel, 'same')
@@ -79,19 +96,33 @@ class LTESynchronizer:
         if sync_backend != 'numpy':
             from ._native import initialize_sync
             self._sync_backend = initialize_sync(sync_backend)
+        if self._coarse_requested and (self._sync_backend != 'numba' or search_backend != 'bounded'
+                                       or not self.config.tracking or self.config.integration_half_frames != 4):
+            raise ValueError('srsRAN PSS search requires bounded Numba tracking and four half-frames')
+        self._preparation_slice = 32768 if self._coarse_requested else 16384
+        self._profile_id = self.config.profile_id
+        if self._coarse_requested:
+            key = self._profile_id + '|srsran_coarse_pss_v2'
+            self._profile_id = 'lte_sync_' + hashlib.sha256(key.encode()).hexdigest()[:20]
+        self._channel = LTEChannel(stream_info.sample_rate_hz,
+                                   native=self._sync_backend == 'numba' and search_backend == 'bounded',
+                                   single_precision=self._coarse_requested)
         self._search_kernels = self._kernels
         self._power_templates_conjugate = self._templates_conjugate
         self._subspace_cutoffs = None
+        self._subspace_coefficients = None
         if (blind_prefilter and self._sync_backend == 'numba' and search_backend == 'bounded'
                 and self.config.tracking and len(frequencies) == 9):
             # Seven orthonormal directions cover each nine-CFO template family.
             # Residual bounds retain EVERY potentially qualifying full filter.
             bases,cutoffs = [],np.empty((len(self._branches),3))
+            direction_weights = np.empty((len(self._branches),7))
             for nid in range(3):
                 indices = np.arange(nid,len(self._branches),3)
                 templates = self._templates[indices]/np.sqrt(62)
                 basis = np.linalg.svd(templates,full_matrices=False)[2][:7]
                 coefficients = templates@basis.conj().T
+                direction_weights[indices] = np.abs(coefficients)
                 residuals = np.linalg.norm(templates-coefficients@basis,axis=1)+1e-12
                 norms = np.linalg.norm(coefficients[:,:5],axis=1)+1e-12
                 tail_norms = np.linalg.norm(coefficients[:,5:],axis=1)+1e-12
@@ -104,6 +135,7 @@ class LTESynchronizer:
             self._power_templates_conjugate = basis.conj()
             self._search_kernels = basis[:,::-1].conj()
             self._subspace_cutoffs = cutoffs
+            self._subspace_coefficients = direction_weights
         self._subspace_workspace = None
         if self._subspace_cutoffs is not None:
             from ._native import subspace_workspace
@@ -117,7 +149,7 @@ class LTESynchronizer:
         self._fft_bank = None
         if self._stream_fft is not None:
             from ._fft_bank import optional_bank
-            self._fft_bank = optional_bank(self._search_kernels)
+            self._fft_bank = optional_bank(self._search_kernels, workers=fft_workers)
         # Dense narrowband inputs can defeat a conservative subspace bound.
         # Prepare the exact full bank before acquisition too; switching uses
         # only retained received IQ and never changes a detection threshold.
@@ -127,7 +159,7 @@ class LTESynchronizer:
         if self._subspace_cutoffs is not None:
             self._full_stream_fft = fft(self._kernels,n=512,axis=-1,workers=1)
             ifft(self._full_stream_fft,axis=-1,workers=1)
-            self._full_fft_bank = optional_bank(self._kernels)
+            self._full_fft_bank = optional_bank(self._kernels, workers=fft_workers)
         self._dense_search_fallbacks = 0
         self._tone_rejected_chunks = 0
         if search_backend == 'bounded':
@@ -141,6 +173,12 @@ class LTESynchronizer:
                 self._fft_cache[nfft] = fft(self._kernels, n=nfft, axis=-1, workers=fft_workers)
                 # Ready the inverse transform too, using configuration only.
                 ifft(self._fft_cache[nfft],axis=-1,workers=fft_workers)
+        if self._coarse_requested:
+            # Exercise the peak-selection machinery and the configuration-only
+            # CFO grids before a received LTE candidate needs either one.
+            find_peaks(np.array([0.,1.,0.,.5,0.]),height=self.config.pss_threshold,distance=64)
+            for center in frequencies:
+                self._frequency_templates(float(center),False)
         self._gate = threading.Lock()
         self._epoch = self._gaps = self._lock_losses = self._observation_count = 0
         self._blind_searches = self._tracking_searches = 0
@@ -151,20 +189,28 @@ class LTESynchronizer:
         return self._config
 
     @property
+    def profile_id(self):
+        return self._profile_id
+
+    @property
     def execution(self):
         """Detached runtime selection; configuration/statistic identity is separate."""
+        bank = self._coarse_search.bank if self._coarse_search is not None else self._fft_bank
         return dict(sync_backend=self._sync_backend,search_backend=self._search_backend,
                     fft_workers=self._fft_workers,
-                    blind_fft_backend='fftw' if self._fft_bank is not None else 'scipy',
-                    blind_fft_dispatch=getattr(self._fft_bank,'dispatch','python' if self._fft_bank is not None else None),
-                    blind_prefilter='bounded_subspace_v1' if self._subspace_cutoffs is not None else None)
+                    channel_backend=self._channel.execution,
+                    blind_fft_backend='fftw' if bank is not None else 'scipy',
+                    blind_fft_dispatch=getattr(bank,'dispatch','python' if bank is not None else None),
+                    blind_prefilter=('srsran_coarse_pss_v2' if self._coarse_search is not None else
+                                     'bounded_subspace_v1' if self._subspace_cutoffs is not None else None))
 
     def _reset_stream(self):
         (self._search_kernels,self._power_templates_conjugate,self._subspace_cutoffs,
          self._stream_fft,self._fft_bank) = self._screen_configuration
+        self._coarse_active = self._coarse_requested
         self._channel.reset()
         if not hasattr(self, '_history'):
-            capacity = 300+(self.config.integration_half_frames-1)*9600+self.config.search_chunk_samples+16384
+            capacity = 300+(self.config.integration_half_frames-1)*9600+self.config.search_chunk_samples+self._preparation_slice
             self._history = IQHistory(capacity)
         self._history.reset()
         self._buffer = self._history.view()
@@ -177,13 +223,17 @@ class LTESynchronizer:
         self._cells = {}
         self._locked = None
         self._tracking_missed = False
+        if self._tracking_templates is not None:
+            self._tracking_tags.fill(-1)
         self._blind_preparation_horizon = self._tone_rejected_horizon = None
+        self._coarse_rejected_horizon = None
         self._state = "SEARCHING"
         self._finished = False
         self._score_chunks = deque()
         self._score_end = 137+self._channel.settling_samples
+        batch_history = self._preparation_slice if self._channel.up != 1 and self._subspace_cutoffs is None else 0
         self._power_ring_capacity = ((self.config.integration_half_frames-1)*9600
-                                    +2*self.config.search_chunk_samples+512)
+                                    +2*self.config.search_chunk_samples+512+batch_history)
         if not hasattr(self,'_power_ring'):
             # Only the largest query needs mirroring, rather than a second
             # whole history. Keeping this working set small matters on laptops.
@@ -194,6 +244,14 @@ class LTESynchronizer:
             self._group_power_ring = np.empty((6 if self._screen_configuration[2] is not None else 0,ring_width))
         self._power_ring = self._power_storage[:len(self._search_kernels)]
         self._power_ring_start = self._score_end
+        if self._coarse_requested:
+            if self._coarse_search is None:
+                from ._coarse_pss import CoarsePSSSearch
+                self._coarse_search = CoarsePSSSearch(
+                    self._templates_conjugate,self._power_ring_capacity,self._search_query_width,
+                    self.config.integration_half_frames,self.config.pss_threshold,self._fft_workers)
+            else:
+                self._coarse_search.reset()
 
     def reset(self):
         if not self._gate.acquire(False):
@@ -210,7 +268,7 @@ class LTESynchronizer:
             raise SourceBusy("Snapshot requires the receiver between input calls")
         try:
             return {"state": self._state, "pci": self._locked, "epoch": self._epoch,
-                    "profile_id": self.config.profile_id,
+                    "profile_id": self.profile_id,
                     "input_rate_hz": self._stream.sample_rate_hz, "processing_rate_hz": 1_920_000,
                     "received_input_end": self._received_end, "prepared_input_end": self._prepared_end,
                     "processed_samples": self._processed, "retained_processing_samples": len(self._buffer),
@@ -220,6 +278,11 @@ class LTESynchronizer:
                     "retained_search_power_bytes": sum(p.nbytes+e.nbytes for _,_,p,e in self._score_chunks),
                     "search_power_allocation_bytes": self._power_storage.nbytes+self._energy_ring.nbytes,
                     "search_group_power_allocation_bytes": self._group_power_ring.nbytes,
+                    "srsran_exact_promotions": self._coarse_promotions,
+                    "srsran_refined_proposals": (self._coarse_search.refinements
+                                                 if self._coarse_search is not None else 0),
+                    "srsran_repetition_rejections": (self._coarse_search.repetition_rejections
+                                                     if self._coarse_search is not None else 0),
                     "dense_search_fallbacks": self._dense_search_fallbacks,
                     "tone_rejected_search_chunks": self._tone_rejected_chunks,
                     "search_workspace_bytes": sum(a.nbytes for a in self._subspace_workspace) if self._subspace_workspace is not None else 0,
@@ -308,8 +371,8 @@ class LTESynchronizer:
                 if block.timestamp_ns is not None and self._anchor is None:
                     self._anchor = (block.start_sample, block.timestamp_ns)
                 self._received_end = block.end_sample
-                for start in range(0, block.num_samples, 16384):
-                    end = min(block.num_samples, start+16384)
+                for start in range(0, block.num_samples, self._preparation_slice):
+                    end = min(block.num_samples, start+self._preparation_slice)
                     _, prepared = self._channel._process_received(block.iq[start:end])
                     self._prepared_end = block.start_sample+end
                     consumed = end
@@ -332,10 +395,19 @@ class LTESynchronizer:
             self._gate.release()
 
     def _process_ready(self, emitted, final=False):
-        while self._processed+self.config.search_chunk_samples <= self._available or (final and self._processed < self._available):
-            horizon = min(self._processed+self.config.search_chunk_samples, self._available)
+        chunk = self.config.search_chunk_samples
+        while self._processed+chunk <= self._available or (final and self._processed < self._available):
+            horizon = min(self._processed+chunk, self._available)
             if self._stream_fft is not None and (self._locked is None or self._tracking_missed):
-                self._prepare_blind_search(horizon)
+                prepared_horizon = horizon
+                if (self._channel.up != 1 and self._subspace_cutoffs is None and not self._cells
+                        and self._score_end < horizon-127):
+                    # Prepare from admitted IQ once per slice when the earlier
+                    # decision's complete integration history still fits.
+                    earliest = max(self._base, self._next_search-(self.config.integration_half_frames-1)*9600)
+                    limit = min(self._available, earliest+self._power_ring_capacity+127)
+                    prepared_horizon += max(0,(limit-horizon)//chunk)*chunk
+                self._prepare_blind_search(horizon, prepared_horizon=prepared_horizon)
             self._search(horizon, emitted, final=final)
             self._processed = horizon
             keep = max(0, horizon-300-(self.config.integration_half_frames-1)*9600)
@@ -420,7 +492,7 @@ class LTESynchronizer:
             raw_frame = self._origin+self._channel.input_position(frame)
             emitted.append(LTESyncObservation(pci,
                 "SYNCHRONIZED" if count >= self.config.confirmations else "CANDIDATE",
-                self._epoch, self.config.profile_id, self._stream.stream_id,
+                self._epoch, self.profile_id, self._stream.stream_id,
                 p, frame, Fraction(raw_pss), Fraction(raw_frame),
                 self._origin <= raw_frame < self._prepared_end,
                 float(frequency), float(pmetric), float(smetric), float(ratio), count,
@@ -432,6 +504,11 @@ class LTESynchronizer:
             self._restore_screen_bank()
 
     def _restore_screen_bank(self):
+        if self._coarse_requested and not self._coarse_active:
+            self._coarse_active = True
+            self._coarse_search.reset()
+            self._score_chunks.clear()
+            self._score_end = self._power_ring_start = self._base
         if self._subspace_cutoffs is None and self._screen_configuration[2] is not None:
             # Locked tracking or a proved subthreshold region needs no full
             # bank. Invalidate its history before restoring the sparse bank.
@@ -447,7 +524,9 @@ class LTESynchronizer:
         return self._tracking_candidates_native(x, start, stop)
 
     def _tracking_candidates_native(self, x, start, stop):
-        """Same branches/received windows as reference, with batched reductions."""
+        """Follow a confirmed PSS root first when using the srsRAN search."""
+        from ._native import _cached_tracking_scores, _tracking_scores
+
         self._tracking_searches += 1
         cell = self._cells[self._locked]
         tol = self.config.timing_tolerance_samples
@@ -458,14 +537,25 @@ class LTESynchronizer:
             if expected+tol >= stop:
                 next_search = max(start, expected-tol)
                 break
-            positions = np.arange(max(start, expected-tol), min(stop, expected+tol+1))
-            from ._native import _tracking_scores
-            scores = _tracking_scores(x,positions-self._base,self.config.integration_half_frames,self._templates_conjugate)
-            i, branch = np.unravel_index(int(scores.argmax()), scores.shape)
+            first = max(start, expected-tol)
+            last = min(stop, expected+tol+1)
+            repeats = self.config.integration_half_frames
+            if self._tracking_templates is not None:
+                nid = self._locked % 3
+                scores = _cached_tracking_scores(x,self._base,first,last,self._tracking_tags[nid],
+                                                self._tracking_statistics[nid],self._tracking_templates[nid])
+                i, frequency = divmod(int(scores.argmax()), scores.shape[1])
+                if scores[i,frequency] >= self.config.pss_threshold:
+                    candidates.append((first+i, nid, self._branches[3*frequency+nid][1]))
+                    expected += 9600
+                    continue
+            positions = np.arange(first-self._base, last-self._base)
+            scores = _tracking_scores(x, positions, repeats, self._templates_conjugate)
+            i, branch = divmod(int(scores.argmax()), scores.shape[1])
             if scores[i,branch] < self.config.pss_threshold:
                 return None
             nid, coarse = self._branches[branch]
-            candidates.append((int(positions[i]), nid, coarse))
+            candidates.append((first+i, nid, coarse))
             expected += 9600
         return candidates, next_search
 
@@ -514,16 +604,34 @@ class LTESynchronizer:
     def _blind_candidates(self, x, start, stop):
         self._blind_searches += 1
         screened_maximum = None
-        if self._tone_rejected_horizon == stop+127:
+        if self._tone_rejected_horizon == stop+127 or self._coarse_rejected_horizon == stop+127:
             return []
-        if self._search_backend == 'bounded':
-            scores = (self._cached_blind_scores(start,stop,prune=True)
-                      if self._stream_fft is not None and self.config.tracking else None)
+        scores = None
+        if self._coarse_active:
+            scores = self._coarse_search.scores(x,self._base,start,stop)
+            if scores is not None and scores.size == 0:
+                return []
+            if scores is None:
+                # Dense proposals use the cached full grid until tracking resumes.
+                self._coarse_active = False
+                self._coarse_promotions += 1
+                self._score_chunks.clear()
+                self._score_end = self._power_ring_start = self._base
+                self._prepare_blind_powers(stop+127)
+        if scores is None and self._search_backend == 'bounded':
+            cached = self._stream_fft is not None and self.config.tracking
+            if (cached and self._subspace_cutoffs is None and self.config.integration_half_frames == 4
+                    and self._has_cached_blind_powers(start,stop)):
+                from ._native import _ring_has_peak
+                if not _ring_has_peak(self._power_ring,self._energy_ring,start,stop,
+                                      self._power_ring_capacity,self.config.pss_threshold):
+                    return []
+            scores = self._cached_blind_scores(start,stop,prune=True) if cached else None
             if scores is None:
                 scores = self._bounded_scores(x, start, stop)
             elif self._subspace_cutoffs is not None:
                 screened_maximum = self._subspace_workspace[-1][0]
-        else:
+        elif scores is None:
             scores = self._reference_scores(x, start, stop)
         if screened_maximum is not None and screened_maximum < self.config.pss_threshold:
             return []
@@ -584,18 +692,33 @@ class LTESynchronizer:
         scores[:, positive] = powers[:, positive]/(62*energy[positive])
         return scores
 
-    def _prepare_blind_search(self,horizon):
+    def _prepare_blind_search(self,horizon,*,prepared_horizon=None):
         from ._native import _subthreshold_tone
+        self._blind_preparation_horizon = horizon
+        self._coarse_rejected_horizon = None
+        if self._coarse_active and not self._cells:
+            start, stop = self._next_search, horizon-127
+            if stop <= start:
+                # The first four-half-frame decision needs powers from the
+                # initial received history. Prepare those powers as each
+                # block arrives so early acquisition does not run the entire
+                # FFT history and the first PBCH decode in the same block.
+                self._prepare_blind_powers(horizon)
+                return
+            if (not self._coarse_search.has_coverage(start,stop)
+                    and not self._coarse_search.passes_repetition_check(
+                        self._buffer,start-self._base,stop-self._base)):
+                self._coarse_rejected_horizon = horizon
+                return
         begin = max(self._base,self._next_search-(self.config.integration_half_frames-1)*9600)
         region = self._buffer[begin-self._base:horizon-self._base]
         rejected = _subthreshold_tone(region,self._templates_conjugate,self.config.pss_threshold)
-        self._blind_preparation_horizon = horizon
         self._tone_rejected_horizon = horizon if rejected else None
         if rejected:
             self._tone_rejected_chunks += 1
             self._restore_screen_bank()
         else:
-            self._prepare_blind_powers(horizon)
+            self._prepare_blind_powers(horizon if prepared_horizon is None else prepared_horizon)
 
     def _prepare_blind_powers(self, horizon):
         """Overlap-save each received position ONCE while searching.
@@ -613,6 +736,10 @@ class LTESynchronizer:
         x = self._buffer
         capacity = self._power_ring_capacity
         region = x[start-self._base:stop-self._base+127]
+        if self._coarse_active:
+            self._coarse_search.prepare(region,start,stop)
+            self._score_end = stop
+            return
         from ._native import _correlation_powers, _window_energy
         energy = _window_energy(region)
         if self._fft_bank is not None:
@@ -650,9 +777,8 @@ class LTESynchronizer:
                 self._power_ring[:,position:position+length],
                 self._energy_ring[position:position+length]))
         from ._native import _repair_small_powers
-        _repair_small_powers(x[start-self._base:stop-self._base+127],energy,
-                             self._power_templates_conjugate,self._power_ring,start,capacity,
-                             self._search_query_width)
+        _repair_small_powers(region,energy,self._power_templates_conjugate,self._power_ring,
+                             start,capacity,self._search_query_width)
         if self._subspace_cutoffs is not None:
             from ._native import _group_power_slice
             position = start % capacity
@@ -664,11 +790,14 @@ class LTESynchronizer:
         self._power_ring_start = max(self._power_ring_start,stop-capacity)
         self._score_end = stop
 
-    def _cached_blind_scores(self,start,stop,*,prune=False):
+    def _has_cached_blind_powers(self,start,stop):
         # Absolute coverage is invalidated across lock-time gaps and resets.
         # Borrowed chunk views are diagnostics, never a fallback for stale IQ.
-        if (start-(self.config.integration_half_frames-1)*9600 >= self._power_ring_start
-                and stop <= self._score_end and stop-start <= self._search_query_width):
+        return (start-(self.config.integration_half_frames-1)*9600 >= self._power_ring_start
+                and stop <= self._score_end and stop-start <= self._search_query_width)
+
+    def _cached_blind_scores(self,start,stop,*,prune=False):
+        if not self._coarse_active and self._has_cached_blind_powers(start,stop):
             if self._subspace_cutoffs is not None:
                 if not prune:
                     from ._native import _tracking_scores
@@ -676,10 +805,14 @@ class LTESynchronizer:
                     return _tracking_scores(self._buffer,positions,self.config.integration_half_frames,
                                             self._templates_conjugate).T
                 from ._native import _subspace_refine
+                # The 2 MS/s channel filter concentrates noise in the sync
+                # band. Tighten the upper bound before exact dot products.
+                directional = ((self._power_ring,self._subspace_coefficients)
+                               if self._channel.up != 1 else None)
                 scores,count = _subspace_refine(self._buffer,self._base,self._group_power_ring,
                     self._energy_ring,start,stop,self.config.integration_half_frames,
                     self._power_ring_capacity,self._subspace_cutoffs,self._templates_conjugate,self._subspace_workspace,
-                    limit=max(64,(stop-start)//32))
+                    limit=max(64,(stop-start)//32), directional=directional)
                 if scores is None:
                     rebuild_end = max(stop,self._score_end)
                     self._search_kernels = self._kernels

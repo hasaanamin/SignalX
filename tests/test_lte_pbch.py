@@ -13,6 +13,24 @@ from signal_processing.lte.bch import crc16, decode_tail_biting, rate_match_indi
 from tests.lte_pbch_fixture import PATH, fixture, slot_grids, waveform
 
 
+def test_pbch_crc_tracking_checks_new_iq_and_recovers_after_configuration_change():
+    decoder = PBCHDecoder(42, track_crc=True)
+    for frame in (0, 4):
+        payload, grids = slot_grids(42, 1, frame=frame)
+        mib, ports, quarter, count = decoder.decode(grids[0, :5], frame*19200)
+        assert mib.payload_bits == tuple(payload)
+        assert (ports, quarter, count) == (1, 0, 1)
+    assert decoder.tracked_frames == 1
+
+    assert decoder.decode(np.zeros((5,72), complex), 8*19200) is None
+    payload, grids = slot_grids(42, 2, index=5, frame=12)
+    receive = grids[0,:5] + (.6+.3j)*grids[1,:5]
+    mib, ports, quarter, count = decoder.decode(receive, 12*19200)
+    assert mib.payload_bits == tuple(payload)
+    assert (ports, quarter, count) == (2, 0, 1)
+    assert decoder.tracked_frames == 1
+
+
 def run(iq, *, rate=2e6, size=4093, origin=0):
     stream = StreamInfo("lte", "reference", rate, 2.14e9)
     receiver = LTEBroadcastReceiver(stream)

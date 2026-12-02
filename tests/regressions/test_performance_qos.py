@@ -113,6 +113,14 @@ def test_cpu_topology_selection_respects_masks_classes_allocation_and_groups():
     assert _placement_mask([],31,True) == 0
 
 
+def test_fft_helper_prefers_the_other_fast_core_without_sharing_the_source_cpu():
+    from signal_processing.runtime._performance import _helper_mask
+
+    assert _helper_mask([3, 12], 31, 0) == 2
+    assert _helper_mask([12], 28, 0) == 8
+    assert _helper_mask([4], 4, 0) == 0
+
+
 @pytest.mark.skipif(sys.platform != 'win32',reason='Windows thread affinity')
 def test_concurrent_owners_restore_each_thread_before_last_process_owner_exits():
     import threading

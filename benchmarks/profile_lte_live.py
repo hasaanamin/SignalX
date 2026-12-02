@@ -2,10 +2,10 @@
 import argparse
 import gc
 import json
-from pathlib import Path
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -79,6 +79,7 @@ class TracedSourceFactory:
 
 def main():
     import numpy as np
+
     from signal_processing.lte.broadcast import LTEBroadcastReceiver
     from signal_processing.lte.cli import main as cli
     from signal_processing.runtime import ProcessSourceRunner
@@ -89,10 +90,16 @@ def main():
     parser.add_argument('--no-dsp-mmcss',action='store_true')
     parser.add_argument('--trace-source-cpu',type=int)
     parser.add_argument('--trace-spin-wait',action='store_true')
+    parser.add_argument('--trace-memory',action='store_true',
+                        help='Include per-block process page faults and working set (diagnostic only)')
     args,remaining = parser.parse_known_args()
     if args.trace.exists():
         raise FileExistsError(args.trace)
-    trace = np.empty((args.trace_blocks,14))
+    trace = np.empty((args.trace_blocks,17 if args.trace_memory else 14))
+    memory_process = None
+    if args.trace_memory:
+        import psutil
+        memory_process = psutil.Process()
     count,origin = 0,None
     collections,writes,starts = [],[],{}
     original_begin = ProcessSourceRunner.begin
@@ -146,9 +153,11 @@ def main():
         kernel.GetCurrentThread.restype = ctypes.c_void_p
         kernel.GetThreadPriority.argtypes = [ctypes.c_void_p]
         current_thread = kernel.GetCurrentThread()
-        priority = lambda: kernel.GetThreadPriority(current_thread)
+        def priority():
+            return kernel.GetThreadPriority(current_thread)
     else:
-        priority = lambda: -999
+        def priority():
+            return -999
 
     def begin(self):
         nonlocal origin
@@ -157,6 +166,7 @@ def main():
 
     def process(self,envelope):
         nonlocal count
+        memory_before = memory_process.memory_info() if memory_process is not None else None
         start = time.perf_counter_ns()
         cpu = time.process_time_ns()
         stages = self.stage_timing
@@ -168,7 +178,7 @@ def main():
         finally:
             end = time.perf_counter_ns()
             if count < len(trace):
-                trace[count] = (envelope.block.sequence_number,envelope.block.start_sample,
+                row = (envelope.block.sequence_number,envelope.block.start_sample,
                     (start-envelope.scheduled_monotonic_ns)/1e6,(end-start)/1e6,
                     (time.process_time_ns()-cpu)/1e6,
                     (envelope.received_monotonic_ns-envelope.scheduled_monotonic_ns)/1e6,
@@ -176,6 +186,11 @@ def main():
                     (self.stage_timing['pbch_decode']['seconds']-bch_before)*1000,
                     (prepared_seconds-bank_before)*1000,int(self._subspace_cutoffs is None),
                     self._dense_search_fallbacks,processor(),int(self._tracking_missed),priority())
+                if memory_process is not None:
+                    memory_after = memory_process.memory_info()
+                    row += (getattr(memory_after,'num_page_faults',0)-getattr(memory_before,'num_page_faults',0),
+                            memory_after.rss,getattr(memory_after,'private',memory_after.vms))
+                trace[count] = row
                 count += 1
 
     def collection(phase,info):
@@ -220,7 +235,8 @@ def main():
         LTEBroadcastReceiver.process_envelope = original_process
         args.trace.write_text(json.dumps(dict(
             columns=('sequence','start_sample','queue_ms','processing_wall_ms','processing_cpu_ms','source_lateness_ms',
-                     'sync_ms','bch_ms','bank_ms','full_bank','dense_fallbacks','processor','tracking_missed','relative_priority'),
+                     'sync_ms','bch_ms','bank_ms','full_bank','dense_fallbacks','processor','tracking_missed','relative_priority')
+                    +( ('page_faults','working_set_bytes','private_bytes') if args.trace_memory else () ),
             blocks=trace[:count].tolist(),gc_collections=collections,slow_stdout_writes=writes),indent=2)+'\n')
 
 

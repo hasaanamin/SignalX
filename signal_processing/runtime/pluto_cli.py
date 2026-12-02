@@ -15,7 +15,8 @@ import numpy as np
 
 
 def run(mode, factory, *, initial_noise_power=None, result_sink=None,
-        max_latency_ms=100., performance_qos=True, priority_class='high', dsp_scheduling='priority'):
+        max_latency_ms=100., performance_qos=True, priority_class='high', dsp_scheduling='priority',
+        blind_search='default', fft_workers=None, source_cpus=None):
     """Finite live run; result_sink receives captures or LTE broadcast batches.
 
     Every capture reaches the sink, with feature analysis disabled. Sink work
@@ -28,6 +29,10 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
 
     if mode not in ('adaptive', 'lte'):
         raise ValueError('Mode must be adaptive or lte')
+    if blind_search not in ('default','srsran') or (mode != 'lte' and blind_search != 'default'):
+        raise ValueError('The srsRAN search is supported in LTE mode')
+    if fft_workers is not None and (mode != 'lte' or type(fft_workers) is not int or not 1 <= fft_workers <= 4):
+        raise ValueError('FFT worker override requires LTE mode and an integer from 1 to 4')
     if not math.isfinite(max_latency_ms) or max_latency_ms <= 0:
         raise ValueError('Supply a positive maximum latency')
     if priority_class not in ('normal', 'high'):
@@ -40,10 +45,13 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
         raise ValueError('Adaptive needs a measured positive quiet power in normalized IQ units')
     stream = factory.stream
     runner = ProcessSourceRunner(factory, stream, capacity=16,
-        max_block_samples=factory.block_size, performance_qos=performance_qos)
+        max_block_samples=factory.block_size, performance_qos=performance_qos,
+        acquisition_cpus=source_cpus)
     errors = []
     processed = captures = incomplete = observations = mibs = 0
+    from ._latency import LatencyHistogram
     latency = collections.deque(maxlen=4096)
+    latency_all = LatencyHistogram()
     maximum = 0.
     last_received = eof_tail = None
     latency_lock = threading.Lock()
@@ -58,6 +66,7 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
             delay = (time.perf_counter_ns()-anchor)/1e6
             with latency_lock:
                 latency.append(delay)
+                latency_all.observe(max(0., delay))
                 maximum = max(maximum, delay)
 
     def publish(item):
@@ -86,15 +95,19 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
         with ExitStack() as resources:
             scheduling = resources.enter_context(performance_scope(performance_qos))
             if mode == 'adaptive':
-                from signal_processing.detection import POSITIVE_SNR_IID_1920
-                receiver = POSITIVE_SNR_IID_1920.create_pipeline(stream, initial_noise_power,
+                from signal_processing.detection.profiles import ADAPTIVE_PROFILES
+                profile = ADAPTIVE_PROFILES[stream.sample_rate_hz]
+                receiver = profile.create_pipeline(stream, initial_noise_power,
                     enable_feature_analysis=False)
                 resources.callback(receiver.shutdown)
-                execution = {'feature_analysis': False, 'profile_id': POSITIVE_SNR_IID_1920.profile_id}
+                execution = {'feature_analysis': False, 'profile_id': profile.profile_id}
             else:
                 from signal_processing.lte import LTEBroadcastReceiver, LTESyncConfig
+                workers = fft_workers if fft_workers is not None else (2 if stream.sample_rate_hz == 2_000_000. else 1)
                 receiver = LTEBroadcastReceiver(stream, LTESyncConfig.low_snr(stream.sample_rate_hz),
-                    sync_backend='auto', decode_cadence='bch_block')
+                    sync_backend='auto', decode_cadence='bch_block',
+                    fft_workers=workers,
+                    blind_prefilter=None if blind_search == 'default' else blind_search)
                 execution = receiver.execution
             if sys.platform == 'win32' and priority_class == 'high':
                 import psutil
@@ -156,8 +169,9 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
         and acquisition.cancelled_samples == acquisition.unaccepted_cancelled_samples == 0
         and acquisition.outstanding_deliveries == incomplete == 0)
     tail_p99 = float(np.percentile(tuple(latency), 99)) if latency else None
+    whole_p99 = latency_all.percentiles([99])[0] if latency_all.count else None
     latency_passed = bool(latency and maximum < max_latency_ms
-        and tail_p99 <= max_latency_ms/2 and eof_tail is not None and eof_tail < max_latency_ms)
+        and whole_p99 <= max_latency_ms/2 and eof_tail is not None and eof_tail < max_latency_ms)
     return dict(mode=mode, sample_rate_hz=stream.sample_rate_hz,
         processed_samples=processed, captures=captures, incomplete_captures=incomplete,
         observations=observations, decoded_mibs=mibs, source=dataclasses.asdict(source) if source else None,
@@ -166,7 +180,8 @@ def run(mode, factory, *, initial_noise_power=None, result_sink=None,
         passed=acquisition_passed and latency_passed, hardware_qualified=False,
         hardware_qualification_note='DMA overflow flag monitored; no hardware sample counter. Validate continuity with an independent known signal on the target Pluto/driver.',
         latency_scope='Successful libiio refill to completed result sink, including ordered output flush; excludes RF integration and time already spent in device/driver buffers.',
-        latency_tail_blocks=4096, latency_ms_p99=tail_p99, maximum_latency_ms=maximum,
+        latency_tail_blocks=4096, latency_ms_p99=whole_p99, latency_tail_ms_p99=tail_p99,
+        latency_statistics=latency_all.snapshot(), maximum_latency_ms=maximum,
         eof_tail_latency_ms=eof_tail, elapsed_seconds=time.perf_counter()-started if started else None,
         performance_qos=scheduling, realtime_scheduling=realtime, execution=execution,
         dsp_scheduling=dsp_scheduling, receiver=receiver_state, errors=errors)
@@ -179,12 +194,16 @@ def main(argv=None):
     parser.add_argument('mode', choices=('adaptive', 'lte'))
     parser.add_argument('--uri', required=True)
     parser.add_argument('--center-frequency', type=int, required=True)
+    parser.add_argument('--sample-rate', type=int, choices=(1_920_000, 2_000_000), default=1_920_000)
     parser.add_argument('--seconds', type=float, default=60.)
     parser.add_argument('--block-size', type=int, default=16384)
     parser.add_argument('--rf-bandwidth', type=int, default=1_500_000)
     parser.add_argument('--gain-db', type=float, default=30.)
     parser.add_argument('--initial-noise-power', type=float)
     parser.add_argument('--require-mib', action='store_true', help='LTE: fail if no CRC-valid MIB is decoded')
+    parser.add_argument('--blind-search', choices=('default','srsran'), default='default')
+    parser.add_argument('--fft-workers', type=int, choices=range(1,5))
+    parser.add_argument('--source-cpus', type=int, nargs='+', help='Logical CPUs available to the acquisition process')
     parser.add_argument('--max-latency-ms', type=float, default=100.)
     parser.add_argument('--cpu-qos', choices=('performance', 'system'), default='performance')
     parser.add_argument('--priority-class', choices=('normal', 'high'), default='high')
@@ -198,12 +217,16 @@ def main(argv=None):
         parser.error('adaptive requires positive --initial-noise-power, measured with the same manual gain and normalized IQ')
     if args.require_mib and args.mode != 'lte':
         parser.error('--require-mib requires LTE mode')
+    if args.blind_search != 'default' and args.mode != 'lte':
+        parser.error('--blind-search srsran requires LTE mode')
+    if args.fft_workers is not None and args.mode != 'lte':
+        parser.error('--fft-workers requires LTE mode')
     if not math.isfinite(args.max_latency_ms) or args.max_latency_ms <= 0:
         parser.error('max-latency-ms must be finite and positive')
-    stream = StreamInfo('pluto-rx', args.uri, 1_920_000., args.center_frequency)
+    stream = StreamInfo('pluto-rx', args.uri, args.sample_rate, args.center_frequency)
     try:
         factory = PlutoSourceFactory(args.uri, stream, args.block_size,
-            math.ceil(args.seconds*1_920_000/args.block_size), args.rf_bandwidth, args.gain_db)
+            math.ceil(args.seconds*args.sample_rate/args.block_size), args.rf_bandwidth, args.gain_db)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -226,7 +249,8 @@ def main(argv=None):
     result = run(args.mode, factory, initial_noise_power=args.initial_noise_power,
         result_sink=output, max_latency_ms=args.max_latency_ms,
         performance_qos=args.cpu_qos == 'performance', priority_class=args.priority_class,
-        dsp_scheduling=args.dsp_scheduling)
+        dsp_scheduling=args.dsp_scheduling, blind_search=args.blind_search, fft_workers=args.fft_workers,
+        source_cpus=args.source_cpus)
     print(json.dumps(dict(type='summary', **result), allow_nan=False), flush=True)
     if not result['passed']:
         return 1

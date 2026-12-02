@@ -26,6 +26,23 @@ def test_native_frequency_reductions_agree_with_independent_stable_sums(scale):
     np.testing.assert_allclose(actual,expected,rtol=1e-12,atol=scale*1e-13)
 
 
+def test_cached_tracking_powers_match_full_grid_across_history_and_ring_wrap():
+    from signal_processing.lte._native import _cached_tracking_scores, _tracking_scores
+
+    rng = np.random.default_rng(4109)
+    iq = rng.normal(size=77050) + 1j*rng.normal(size=77050)
+    iq.flags.writeable = False
+    templates = np.exp(2j*np.pi*np.arange(9)[:,None]*np.arange(128)[None,:]/257)
+    tags = np.full((4,64), -1, np.int64)
+    statistics = np.empty((4,64,10))
+    for origin in (28800,38400,48000,57600,67200,76800):
+        base = origin - 28800 - min(origin-28800, 12)
+        first, stop = origin+np.array([-1, 8]) if base else (origin, origin+9)
+        actual = _cached_tracking_scores(iq[base:],base,first,stop,tags,statistics,templates)
+        expected = _tracking_scores(iq[base:],np.arange(first-base,stop-base),4,templates)
+        np.testing.assert_allclose(actual,expected,rtol=1e-13,atol=1e-15)
+
+
 @pytest.mark.parametrize('scale',[1e-20,1.,1e20])
 @pytest.mark.parametrize('repeats',[1,4])
 def test_streaming_blind_power_matches_direct_window_correlations(scale,repeats):

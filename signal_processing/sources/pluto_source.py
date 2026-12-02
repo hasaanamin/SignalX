@@ -72,12 +72,19 @@ class PlutoSourceFactory:
     rf_bandwidth_hz: int = 1_500_000
     gain_db: float = 30.0
     kernel_buffers: int = 4
+    wideband: bool = False
 
     def __post_init__(self):
         if not isinstance(self.uri, str) or not self.uri.strip():
             raise ValueError('Supply a Pluto IIO URI')
-        if not isinstance(self.stream, StreamInfo) or self.stream.sample_rate_hz != 1_920_000:
-            raise ValueError('Pluto native acquisition requires a 1.92 MS/s stream')
+        if not isinstance(self.stream, StreamInfo):
+            raise ValueError('Supply Pluto stream metadata')
+        rate = self.stream.sample_rate_hz
+        if self.wideband:
+            if not 1_920_000 <= rate <= 20_000_000 or rate != int(rate):
+                raise ValueError('Wideband Pluto acquisition requires an integer rate from 1.92 to 20 MS/s')
+        elif rate not in (1_920_000, 2_000_000):
+            raise ValueError('Pluto acquisition requires a 1.92 or 2 MS/s stream')
         frequency = self.stream.center_frequency_hz
         if frequency is None or not 325_000_000 <= frequency <= 3_800_000_000 or frequency != int(frequency):
             raise ValueError('Supply an integer centre frequency in the standard Pluto 325 MHz–3.8 GHz range')
@@ -87,8 +94,8 @@ class PlutoSourceFactory:
             raise ValueError('total_blocks must be a positive integer or None')
         if type(self.kernel_buffers) is not int or not 2 <= self.kernel_buffers <= 8:
             raise ValueError('kernel_buffers must be in [2, 8]')
-        if type(self.rf_bandwidth_hz) is not int or not 200_000 <= self.rf_bandwidth_hz <= 1_920_000:
-            raise ValueError('RF bandwidth must be an integer in [200000, 1920000] Hz')
+        if type(self.rf_bandwidth_hz) is not int or not 200_000 <= self.rf_bandwidth_hz <= rate:
+            raise ValueError('RF bandwidth must be an integer between 200 kHz and the sample rate')
         if isinstance(self.gain_db, bool) or not isinstance(self.gain_db, (int, float)) or not math.isfinite(self.gain_db) or not -3 <= self.gain_db <= 71:
             raise ValueError('Manual receive gain must be in [-3, 71] dB')
 
@@ -130,20 +137,21 @@ class PlutoIQSource:
             sdr.ctx.set_timeout(1000)
             sdr.rx_enabled_channels = [0]
             # pyadi configures AD936x FIR decimation for rates below 2.083 MS/s.
-            sdr.sample_rate = 1_920_000
+            rate = int(config.stream.sample_rate_hz)
+            sdr.sample_rate = rate
             sdr.rx_lo = int(config.stream.center_frequency_hz)
             sdr.rx_rf_bandwidth = config.rf_bandwidth_hz
             sdr.gain_control_mode_chan0 = 'manual'
             sdr.rx_hardwaregain_chan0 = config.gain_db
-            if int(sdr.sample_rate) != 1_920_000:
-                raise SourceError(f'Pluto sample-rate readback is {sdr.sample_rate}, expected 1920000')
+            if int(sdr.sample_rate) != rate:
+                raise SourceError(f'Pluto sample-rate readback is {sdr.sample_rate}, expected {rate}')
             if int(sdr.rx_lo) != int(config.stream.center_frequency_hz):
                 raise SourceError('Pluto LO readback differs from the requested centre frequency')
             if sdr.gain_control_mode_chan0 != 'manual':
                 raise SourceError('Pluto did not enter manual gain mode')
             gain = float(sdr.rx_hardwaregain_chan0)
             self._bandwidth = int(sdr.rx_rf_bandwidth)
-            identity = json.dumps([1_920_000, int(sdr.rx_lo), self._bandwidth, gain])
+            identity = json.dumps([rate, int(sdr.rx_lo), self._bandwidth, gain])
             configuration = int.from_bytes(hashlib.sha256(identity.encode('ascii')).digest()[:8], 'little')
             self._metadata = SourceMetadata(source_epoch=uuid.uuid4().int,
                 configuration_epoch=configuration, gain_mode='manual', gain_db=gain, adc_scale=1/2048.)
@@ -185,7 +193,8 @@ class PlutoIQSource:
             config = self._config
             return PlutoSnapshot(None if config.total_blocks is None else config.total_blocks*config.block_size,
                 self._returned, self._finished, self._cancelled.is_set(), self._overflows,
-                self._errors, self._unknown, 1_920_000, config.kernel_buffers, config.block_size,
+                self._errors, self._unknown, int(config.stream.sample_rate_hz),
+                config.kernel_buffers, config.block_size,
                 self._started, self._last, self._maximum_refill_ms, config.uri,
                 int(config.stream.center_frequency_hz), self._bandwidth, self._metadata.gain_db,
                 self._metadata.source_epoch, dict(self._versions))

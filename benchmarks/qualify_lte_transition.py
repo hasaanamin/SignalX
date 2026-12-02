@@ -2,10 +2,10 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 from fractions import Fraction
+from pathlib import Path
 
 
 def prepare(positive,path):
@@ -29,14 +29,14 @@ def prepare(positive,path):
                 positive_input=str(positive),scope='Two seconds encoded LTE / two seconds independent noise, continuously positioned')
 
 
-def run(path,log,pin_primary_host=False,priority_class='normal',dsp_cpus=None):
+def run(path,log,pin_primary_host=False,priority_class='normal',dsp_cpus=None,dsp_scheduling='priority'):
     from tests.lte_pbch_fixture import frame_fixture
     frames = path.stat().st_size//(8*19200)
     expected = {frame//4 for frame in range(0,frames,4) if (frame//200) % 2 == 0}
     command = [sys.executable,'-m','signal_processing.lte.cli','--input',str(path.resolve()),
         '--sample-rate','1920000','--profile','low_snr','--scheduled','--enforce-acquisition',
         '--require-mib','--decode-cadence','bch_block','--max-latency-ms','100',
-        '--priority-class',priority_class]
+        '--priority-class',priority_class,'--dsp-scheduling',dsp_scheduling]
     if pin_primary_host:
         command += ['--dsp-cpus','0','1','--source-cpus','2','3']
     if dsp_cpus is not None:
@@ -85,11 +85,12 @@ def main():
     parser.add_argument('--pin-primary-host',action='store_true')
     parser.add_argument('--priority-class',choices=('normal','above-normal','high'),default='normal')
     parser.add_argument('--dsp-cpus',type=int,nargs='+')
+    parser.add_argument('--dsp-scheduling',choices=('priority','mmcss'),default='priority')
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
     result = (prepare(args.positive_input,args.input) if args.mode == 'prepare'
-              else run(args.input,args.output.with_suffix('.cli.log'),args.pin_primary_host,args.priority_class,args.dsp_cpus))
+              else run(args.input,args.output.with_suffix('.cli.log'),args.pin_primary_host,args.priority_class,args.dsp_cpus,args.dsp_scheduling))
     args.output.write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps({key:result[key] for key in ('passed','processed_samples','acquisition_passed','maximum_latency_ms',
           'verified_active_bch_blocks','expected_active_bch_blocks') if key in result}),flush=True)

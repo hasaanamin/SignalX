@@ -18,31 +18,45 @@ class LTEBroadcastReceiver(LTESynchronizer):
     MIB; counters remain inspectable. IQ retention <=24000+search chunk and
     at most max_cells decoders, each with four 3x480 soft-bit arrays. Raw gaps
     finalize eligible old-prefix work, then clear all cross-gap combining.
+    An optional pbch_gate authorizes each synchronized observation before
+    any PBCH slot is queued or decoded.
     """
 
-    def __init__(self, stream_info, config=None, *, bch_backend='auto', numba_threads=1, search_backend='bounded', fft_workers=1, measure_timing=False, sync_backend='auto', decode_cadence='every_frame', blind_prefilter=True):
+    def __init__(self, stream_info, config=None, *, bch_backend='auto', numba_threads=1, search_backend='bounded', fft_workers=1, measure_timing=False, sync_backend='auto', decode_cadence='every_frame', blind_prefilter=None, pbch_gate=None):
         if decode_cadence not in ('every_frame','bch_block'):
             raise ValueError('decode_cadence must be every_frame or bch_block')
+        if pbch_gate is not None and not callable(pbch_gate):
+            raise TypeError('pbch_gate must be callable')
         self._decode_cadence = decode_cadence
+        self._pbch_gate = pbch_gate
         if type(measure_timing) is not bool:
             raise ValueError('measure_timing must be bool')
         self._measure_timing = measure_timing
         self._stage_timing = {name:dict(calls=0,seconds=0.,maximum_seconds=0.)
                               for name in ('synchronization','pbch_decode')}
-        # Compilation/readiness completes before callers start acquiring IQ.
-        # Runtime execution controls do not alter thresholds/profile mathematics.
-        from ._native import diagnostics
-        self._execution = diagnostics(bch_backend, numba_threads)
-        self._bch_backend = self._execution['backend']
+        self._execution = {}
+        self._bch_backend = None
+        self._requested_bch_backend = bch_backend
         self._numba_threads = numba_threads
+        # Dedicated live LTE receivers warm up before acquiring IQ. Gated
+        # observations initialize BCH only when a classified cell needs it.
+        if pbch_gate is None:
+            self._initialize_bch()
         super().__init__(stream_info, config, search_backend=search_backend, fft_workers=fft_workers,sync_backend=sync_backend,blind_prefilter=blind_prefilter)
         self._execution.update(super().execution)
         self._execution['sync_backend'] = self._sync_backend
         self._execution['decode_cadence'] = decode_cadence
+        self._execution['bch_crc_tracking'] = self._coarse_requested and decode_cadence == 'bch_block'
         self._execution['search_backend'] = search_backend
         self._execution['fft_workers'] = fft_workers
+
+    def _initialize_bch(self):
+        from ._native import diagnostics
+
+        self._execution.update(diagnostics(self._requested_bch_backend, self._numba_threads))
+        self._bch_backend = self._execution['backend']
         self._execution['bch_hypotheses'] = ('native_batch' if self._bch_backend == 'numba'
-                                            and numba_threads == 1 else 'per_word')
+                                            and self._numba_threads == 1 else 'per_word')
 
     @property
     def execution(self):
@@ -92,11 +106,13 @@ class LTEBroadcastReceiver(LTESynchronizer):
         cached = getattr(self, '_broadcast_identity', None)
         if cached is not None:
             return cached
-        value = self.config.profile_id+"|pbch_fdd_normal_crs_sfbc_exact_tb_v1|retention24000|combine4|frame_association_v1"
+        value = self.profile_id+"|pbch_fdd_normal_crs_sfbc_exact_tb_v1|retention24000|combine4|frame_association_v1"
         if self.config.integration_half_frames > 1:
             value += "|bounded_retrospective_frames|received_cp20_v1"
         if self._decode_cadence == 'bch_block':
             value += '|decode_once_per_crc_validated_bch_block_v1'
+            if self._coarse_requested:
+                value += '|crc_verified_sfn_tracking_v1'
         self._broadcast_identity = "lte_broadcast_"+hashlib.sha256(value.encode()).hexdigest()[:20]
         return self._broadcast_identity
 
@@ -111,6 +127,8 @@ class LTEBroadcastReceiver(LTESynchronizer):
         self._broadcast_end = horizon
         for observation in emitted[begin:]:
             if observation.state != "SYNCHRONIZED" or observation.processing_frame_start < 0:
+                continue
+            if self._pbch_gate is not None and not self._pbch_gate(observation):
                 continue
             frame = observation.processing_frame_start
             history = self.config.integration_half_frames*9600 if self.config.integration_half_frames > 1 else 0
@@ -133,13 +151,15 @@ class LTEBroadcastReceiver(LTESynchronizer):
                 continue
             del self._broadcast_targets[key]
             if pci not in self._broadcast_decoders:
+                if self._bch_backend is None:
+                    self._initialize_bch()
                 if len(self._broadcast_decoders) == self.config.max_cells:
                     oldest = next(iter(self._broadcast_decoders))
                     del self._broadcast_decoders[oldest]
                     self._decoded_block_end.pop(oldest,None)
                     self._last_broadcast_frame.pop(oldest,None)
                 self._broadcast_decoders[pci] = PBCHDecoder(pci, backend=self._bch_backend,
-                                                          threads=self._numba_threads)
+                    threads=self._numba_threads, track_crc=self._execution['bch_crc_tracking'])
             decoder = self._broadcast_decoders[pci]
             frame_identity = self._frame_identity(decoder, frame)
             if frame_identity is None:
@@ -207,6 +227,7 @@ class LTEBroadcastReceiver(LTESynchronizer):
     def _extra_snapshot(self):
         return dict(broadcast_profile_id=self.broadcast_profile_id,
                     pbch_attempted_frames=self._broadcast_attempts, pbch_decoded_frames=self._broadcast_successes,
+                    pbch_tracked_frames=sum(d.tracked_frames for d in self._broadcast_decoders.values()),
                     decode_cadence=self._decode_cadence, decoded_repetitions_avoided=self._repetitions_avoided,
                     retained_broadcast_samples=len(self._broadcast_buffer),
                     pending_broadcast_frames=len(self._broadcast_targets),
