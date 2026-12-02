@@ -76,7 +76,11 @@ void srsran_tc_interl_free(srsran_tc_interl_t* h) {
 }
 
 /* Exported functions */
+#ifdef _WIN32
 #define EXPORT __declspec(dllexport)
+#else
+#define EXPORT __attribute__((visibility("default")))
+#endif
 
 EXPORT int srsran_fec_crc24a_checksum(const uint8_t *data_bits, uint32_t len_bits) {
     srsran_crc_t crc;

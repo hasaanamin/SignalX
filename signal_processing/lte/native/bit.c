@@ -39,7 +39,7 @@ void srsran_bit_interleaver_init(srsran_bit_interleaver_t* q, uint16_t* interlea
 {
   static const uint8_t mask[] = {0x80, 0x40, 0x20, 0x10, 0x8, 0x4, 0x2, 0x1};
 
-  bzero(q, sizeof(srsran_bit_interleaver_t));
+  memset(q, 0, sizeof(*q));
 
   q->interleaver = srsran_vec_u16_malloc(nof_bits);
   q->byte_idx    = srsran_vec_u16_malloc(nof_bits);
@@ -68,7 +68,7 @@ void srsran_bit_interleaver_free(srsran_bit_interleaver_t* q)
     free(q->bit_mask);
   }
 
-  bzero(q, sizeof(srsran_bit_interleaver_t));
+  memset(q, 0, sizeof(*q));
 }
 
 void srsran_bit_interleaver_run(srsran_bit_interleaver_t* q, uint8_t* input, uint8_t* output, uint16_t w_offset)
