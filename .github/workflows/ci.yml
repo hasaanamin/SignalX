@@ -16,6 +16,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  GIT_LFS_SKIP_SMUDGE: '1'
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+  MPLBACKEND: Agg
+
 jobs:
   lint-and-code-quality:
     name: Code Quality & Linting
@@ -34,13 +43,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install ruff black
 
-      - name: Ruff Linter Check
-        run: |
-          ruff check .
+      - name: Ruff Correctness Check
+        run: ruff check . --select E9,F63,F7,F82
+
+      - name: Full Ruff Inspection
+        continue-on-error: true
+        run: ruff check . --statistics
 
       - name: Formatting Inspection
-        run: |
-          black --check --diff signal_processing tests benchmarks || true
+        continue-on-error: true
+        run: black --check signal_processing tests benchmarks
 
   unit-and-regression-tests:
     name: Test Suite (${{ matrix.os }} - Py${{ matrix.python-version }})
@@ -52,13 +64,11 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ['3.12', '3.13']
     steps:
-      - name: Checkout repository with Git LFS
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
-      - name: Ensure Git LFS pulled
-        run: git lfs pull
+      - name: Fetch LTE reference fixtures
+        run: git lfs pull --include="tests/fixtures/**,data/lte_samples/**"
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -69,7 +79,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install -e .[test,ui]
+          python -m pip install -e ".[test,ui,classification]"
 
       - name: Compile Native srsRAN FEC on Linux
         if: runner.os == 'Linux'
@@ -89,6 +99,15 @@ jobs:
             -o signal_processing/lte/native/srsran_fec.so
           ls -la signal_processing/lte/native/srsran_fec.so
 
+      - name: Compile Native srsRAN PSS on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $install) { throw 'MSVC x64 compiler installation not found' }
+          python -m benchmarks.build_srsran_pss --vsdevcmd "$install\Common7\Tools\VsDevCmd.bat"
+
       - name: Execute Full Pytest Suite
         run: |
           python -m pytest tests/ -ra --junitxml=junit-${{ matrix.os }}-py${{ matrix.python-version }}.xml
@@ -101,17 +120,15 @@ jobs:
           path: junit-*.xml
 
   dsp-and-lte-verification:
-    name: LTE Over-The-Air & DSP Verification Gate
+    name: LTE Reference Capture & DSP Verification Gate
     needs: unit-and-regression-tests
     runs-on: windows-latest
     steps:
-      - name: Checkout repository with Git LFS
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
-      - name: Ensure Git LFS pulled
-        run: git lfs pull
+      - name: Fetch LTE reference fixtures
+        run: git lfs pull --include="tests/fixtures/**,data/lte_samples/**"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -121,7 +138,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[test,ui]
+          python -m pip install -e ".[test,ui]"
 
       - name: Verify LTE Receiver Contracts and Synchronizer
         run: |

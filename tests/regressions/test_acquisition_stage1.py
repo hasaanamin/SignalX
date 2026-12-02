@@ -52,9 +52,10 @@ def test_prepared_quiet_state_matches_public_detector_and_cannot_replay():
     reference = EnergyDetector(window_size=17, hop_size=8)
     fast = EnergyDetector(window_size=17, hop_size=8)
     estimate = NoiseEstimate(stream.stream_id, 0, -40)
+    start = 10**12
     for seq, size in enumerate((8, 24, 1024, 64)):
-        start = 10**12 if seq == 0 else block.end_sample
         block = IQBlock(stream, seq, start, None, np.full(size, .003, np.complex64))
+        start = block.end_sample
         expected = reference.process_windows(block, estimate)
         prepared = fast._prepare_quiet_full_band(block, estimate)
         if prepared is None:

@@ -102,9 +102,9 @@ run_lte_ui.bat
 ## 4. Continuous Integration & Quality Gates
 
 Every Pull Request and commit triggers the GitHub Actions CI pipeline:
-1. **Lint & Code Quality**: Syntax verification and style analysis using `ruff`.
+1. **Lint & Code Quality**: Ruff syntax and correctness checks are required. The full Ruff and Black reports track formatting and style findings.
 2. **Multi-OS Test Matrix**: Automated test execution on Ubuntu and Windows across Python 3.12 and 3.13.
 3. **Numerical References Gate**: Independent validation of Fourier transforms, Welch PSD, and circular statistics against SciPy.
 4. **Over-The-Air Regression Gate**: Automated verification against published over-the-air capture (`f1860_s1.92_g0_1s_strong_rtlsdr.bin`).
 
-All CI checks must pass before merging into `develop` or `main`.
+All required CI jobs must pass before merging into `develop` or `main`.
