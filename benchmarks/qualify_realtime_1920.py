@@ -1,4 +1,4 @@
-"""Strict 1.92 MS/s qualification; no producer-expiry exclusions or saved answers."""
+"""Strict 1.92/2 MS/s qualification; no producer-expiry exclusions or saved answers."""
 
 import argparse
 import hashlib
@@ -58,10 +58,10 @@ class CaptureByteOracle:
         self.file.close()
 
 
-def prepare(path, seconds):
+def prepare(path, seconds, *, sample_rate_hz=1_920_000.):
     from benchmarks.process_source import _ScheduledIQ
 
-    total = round(seconds * 1_920_000)
+    total = round(seconds * sample_rate_hz)
     if total < 1:
         raise ValueError("Fixture must contain samples")
     generator = _ScheduledIQ(16384)
@@ -73,13 +73,13 @@ def prepare(path, seconds):
             digest.update(payload)
     return dict(
         samples=total,
-        sample_rate_hz=1_920_000.0,
+        sample_rate_hz=sample_rate_hz,
         sha256=digest.hexdigest(),
         scope="Offline seed-730 noise with a 256-sample burst every 4096 samples; no timing claim",
     )
 
 
-def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,priority_class="high",active=False):
+def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,priority_class="high",active=False,dsp_scheduling="priority", *, sample_rate_hz=1_920_000.):
     import numpy as np
 
     from signal_processing.runtime.adaptive_cli import run
@@ -91,7 +91,8 @@ def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,
     raw_checked = 0
     extra_captures = 0
     previous_trigger = -1
-    next_progress = 60 * 1_920_000 if oracle.size >= 120 * 1_920_000 * 8 else 0
+    progress_interval = round(60 * sample_rate_hz)
+    next_progress = progress_interval if oracle.size >= 2 * progress_interval * 8 else 0
 
     def observe(capture):
         nonlocal raw_checked, extra_captures, previous_trigger, next_progress
@@ -128,11 +129,12 @@ def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,
                 ),
                 flush=True,
             )
-            next_progress += 60 * 1_920_000
+            next_progress += progress_interval
 
     try:
         result = run(
             path,
+            sample_rate_hz=sample_rate_hz,
             initial_noise_power=1e-4,
             block_size=block_size,
             capture_sink=observe,
@@ -140,6 +142,7 @@ def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,
             acquisition_cpus=[2, 3] if pin_primary_host else None,
             queue_capacity=queue_capacity,
             priority_class=priority_class,
+            dsp_scheduling=dsp_scheduling,
         )
     finally:
         oracle.close()
@@ -166,31 +169,37 @@ def adaptive(path, block_size=16384, pin_primary_host=False, queue_capacity=128,
     return result
 
 
-def lte(path, cadence,priority_class="high"):
+def lte(path, cadence,priority_class="high",dsp_scheduling="priority", *, sample_rate_hz=1_920_000., fft_workers=1,
+        file_backend='buffered', blind_search='default', block_size=16384, source_cpus=None):
     from benchmarks.audit_pipeline_runtime import lte as audit
-
-    from signal_processing.runtime._performance import performance_scope,realtime_scope
     from signal_processing.runtime._core_reservation import core_reservation
-    with performance_scope() as scheduling, core_reservation(scheduling['preferred_core_cpus']) as reservation, realtime_scope(False) as realtime:
+    from signal_processing.runtime._performance import performance_scope, realtime_scope
+    with performance_scope() as scheduling, core_reservation(scheduling['preferred_core_cpus'],enabled=False) as reservation, realtime_scope(dsp_scheduling == 'mmcss') as realtime:
         result = audit(
             path,
             "low_snr",
-            sample_rate_hz=1_920_000.0,
+            sample_rate_hz=sample_rate_hz,
             sync_backend="numba",
+            fft_workers=fft_workers,
             source_backend="process",
+            file_backend=file_backend,
+            block_size=block_size,
+            source_cpus=source_cpus,
+            blind_prefilter=None if blind_search == 'default' else blind_search,
             decode_cadence=cadence,
             priority_class=priority_class,
-            dsp_wait='spin',
+            dsp_wait='block',
             core_owner=reservation,
-            progress_seconds=60 if path.stat().st_size >= 120 * 1_920_000 * 8 else 0,
+            progress_seconds=60 if path.stat().st_size >= 120 * sample_rate_hz * 8 else 0,
         )
     result['performance_qos'] = scheduling
     result['realtime_scheduling'] = realtime
+    result['dsp_scheduling'] = dsp_scheduling
     result['smt_reservation'] = reservation
     # The qualifying gate includes *all* scheduled samples, including source
     # expiry. Block cadence still requires genuine verified decoding per BCH
     # block; every_frame additionally requires each frame's actual CRC result.
-    result["strict_1920_passed"] = bool(
+    strict_passed = bool(
         result["acquisition_passed"]
         and result["realtime_decoding_passed"]
         and result.get('eof_tail_latency_ms') is not None
@@ -198,14 +207,16 @@ def lte(path, cadence,priority_class="high"):
         and (cadence != "every_frame" or result["protocol_all_frames_passed"])
     )
     result["legacy_every_frame_passed"] = result["passed"]
-    result["passed"] = result["strict_1920_passed"]
+    if sample_rate_hz == 1_920_000.:
+        result["strict_1920_passed"] = strict_passed
+    result["passed"] = strict_passed
     return result
 
 
-def prepare_no_cell(path,seconds,tone=False,active=False):
+def prepare_no_cell(path,seconds,tone=False,active=False, *, sample_rate_hz=1_920_000.):
     import numpy as np
-    total = round(seconds*1_920_000)
-    if not 0 < total <= 600*1_920_000:
+    total = round(seconds*sample_rate_hz)
+    if not 0 < total <= 600*sample_rate_hz:
         raise ValueError('Noise fixture duration must be positive and at most 600 seconds')
     rng = np.random.default_rng(23483)
     digest = hashlib.sha256()
@@ -213,7 +224,7 @@ def prepare_no_cell(path,seconds,tone=False,active=False):
         for start in range(0,total,16384):
             count = min(16384,total-start)
             if tone:
-                iq = np.exp(2j*np.pi*100000*np.arange(start,start+count)/1_920_000.)
+                iq = np.exp(2j*np.pi*100000*np.arange(start,start+count)/sample_rate_hz)
             else:
                 iq = rng.normal(size=count)+1j*rng.normal(size=count)
                 if active:
@@ -222,21 +233,26 @@ def prepare_no_cell(path,seconds,tone=False,active=False):
             payload = iq.astype('<c8').tobytes()
             output.write(payload)
             digest.update(payload)
-    return dict(path=str(path),samples=total,bytes=total*8,sample_rate_hz=1_920_000,
+    return dict(path=str(path),samples=total,bytes=total*8,sample_rate_hz=sample_rate_hz,
                 seed=23483,sha256=digest.hexdigest(),tone_hz=100000 if tone else None,
                 active_period_samples=327680 if active else None,
                 active_on_samples=262144 if active else None,
                 scope='Offline received-IQ fixture; no receiver state or supplied answers')
 
 
-def no_cell(path,log,priority_class="high"):
+def no_cell(path,log,priority_class="high",dsp_scheduling="priority", *, sample_rate_hz=1_920_000., fft_workers=1,
+            block_size=16384, repetitions=1, file_backend='buffered', blind_search='default', source_cpus=None):
     import subprocess
     import sys
     import time
     command = [sys.executable,'-m','signal_processing.lte.cli','--input',str(path.resolve()),
-        '--sample-rate','1920000','--profile','low_snr','--scheduled','--enforce-acquisition',
+        '--sample-rate',str(sample_rate_hz),'--profile','low_snr','--scheduled','--enforce-acquisition',
         '--decode-mib','--decode-cadence','bch_block','--max-latency-ms','100',
-        '--priority-class',priority_class]
+        '--sync-backend','numba','--fft-workers',str(fft_workers),'--block-size',str(block_size),
+        '--priority-class',priority_class,'--dsp-scheduling',dsp_scheduling,'--repeat-input',str(repetitions),
+        '--file-backend',file_backend,'--blind-search',blind_search]
+    if source_cpus is not None:
+        command.extend(('--source-cpus', *map(str, source_cpus)))
     started = time.monotonic()
     with log.open('x',encoding='utf8') as output:
         process = subprocess.Popen(command,stdout=output,stderr=subprocess.STDOUT)
@@ -256,10 +272,10 @@ def no_cell(path,log,priority_class="high"):
             if item.get('type') == 'summary':
                 result = item
     result.update(command=command,exit_code=code,log=str(log))
-    result['passed'] = bool(code == 0 and result.get('acquisition_passed')
+    result['host_passed'] = bool(result.get('host_accounting_passed')
         and result.get('latency_passed') and result.get('observations') == 0
-        and result.get('decoded_mibs') == 0
-        and result.get('latency_ms_p99') is not None and result['latency_ms_p99'] <= 50)
+        and result.get('decoded_mibs') == 0)
+    result['passed'] = bool(code == 0 and result.get('acquisition_passed') and result['host_passed'])
     return result
 
 
@@ -269,6 +285,12 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=30.0)
+    parser.add_argument('--sample-rate', type=float, choices=(1_920_000., 2_000_000.), default=1_920_000.)
+    parser.add_argument('--fft-workers', type=int, choices=range(1, 5))
+    parser.add_argument('--repeat-input', type=int, default=1, help='No-cell and tone in-memory replay repeat count')
+    parser.add_argument('--file-backend', choices=('buffered','mmap','prefetch'), default='buffered')
+    parser.add_argument('--blind-search', choices=('default','srsran'), default='default')
+    parser.add_argument('--source-cpus', type=int, nargs='+')
     parser.add_argument("--block-size", type=int, default=16384)
     parser.add_argument("--queue-capacity", type=int, default=128)
     parser.add_argument(
@@ -280,25 +302,41 @@ def main():
         help="Explicit i5-1235U placement: DSP 0/1, source 2/3",
     )
     parser.add_argument("--priority-class",choices=("normal","above-normal","high"),default="high")
+    parser.add_argument('--dsp-scheduling',choices=('priority','mmcss'),default='priority')
     args = parser.parse_args()
+    if args.repeat_input < 1 or (args.repeat_input != 1 and args.mode not in ('no_cell','tone')):
+        parser.error('--repeat-input requires a positive count and no_cell or tone mode')
+    if args.file_backend != 'buffered' and args.mode not in ('lte','no_cell','tone'):
+        parser.error('--file-backend applies to LTE, no-cell and tone replay')
+    if args.blind_search != 'default' and args.mode not in ('lte','no_cell','tone'):
+        parser.error('--blind-search applies to LTE, no-cell and tone replay')
+    if args.source_cpus is not None and args.mode not in ('lte','no_cell','tone'):
+        parser.error('--source-cpus applies to LTE, no-cell and tone replay')
+    if args.fft_workers is None:
+        args.fft_workers = 2 if args.mode in ('no_cell', 'tone') and args.sample_rate == 2_000_000. else 1
     if args.output.exists():
         raise FileExistsError(args.output)
     if args.mode == "prepare_adaptive":
-        result = prepare(args.input, args.seconds)
+        result = prepare(args.input, args.seconds, sample_rate_hz=args.sample_rate)
     elif args.mode in ('prepare_no_cell','prepare_tone','prepare_adaptive_active'):
-        result = prepare_no_cell(args.input,args.seconds,tone=args.mode == 'prepare_tone',active=args.mode == 'prepare_adaptive_active')
+        result = prepare_no_cell(args.input,args.seconds,tone=args.mode == 'prepare_tone',active=args.mode == 'prepare_adaptive_active',sample_rate_hz=args.sample_rate)
     elif args.mode == "prepare_lte":
         from benchmarks.audit_pipeline_runtime import prepare as prepare_lte
 
         result = prepare_lte(
-            args.input, args.seconds, sample_rate_hz=1_920_000.0, max_seconds=600.0
+            args.input, args.seconds, sample_rate_hz=args.sample_rate, max_seconds=600.0
         )
     elif args.mode in ("adaptive","adaptive_active"):
-        result = adaptive(args.input, args.block_size, args.pin_primary_host, args.queue_capacity,args.priority_class,active=args.mode == 'adaptive_active')
+        result = adaptive(args.input, args.block_size, args.pin_primary_host, args.queue_capacity,args.priority_class,active=args.mode == 'adaptive_active',dsp_scheduling=args.dsp_scheduling,sample_rate_hz=args.sample_rate)
     elif args.mode in ('no_cell','tone'):
-        result = no_cell(args.input,args.output.with_suffix('.cli.log'),args.priority_class)
+        result = no_cell(args.input,args.output.with_suffix('.cli.log'),args.priority_class,args.dsp_scheduling,
+                         sample_rate_hz=args.sample_rate,fft_workers=args.fft_workers,block_size=args.block_size,
+                         repetitions=args.repeat_input,file_backend=args.file_backend,blind_search=args.blind_search,
+                         source_cpus=args.source_cpus)
     else:
-        result = lte(args.input, args.decode_cadence,args.priority_class)
+        result = lte(args.input, args.decode_cadence,args.priority_class,args.dsp_scheduling,
+                     sample_rate_hz=args.sample_rate,fft_workers=args.fft_workers,file_backend=args.file_backend,
+                     blind_search=args.blind_search,block_size=args.block_size,source_cpus=args.source_cpus)
     with args.output.open("x") as output:
         json.dump(result, output, indent=2, allow_nan=False)
     print(

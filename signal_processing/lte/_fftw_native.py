@@ -4,11 +4,13 @@ One receiver owns the plans and all aligned scratch. A complete overlap-save
 loop runs without the GIL; only one filter's inverse scratch is active at once.
 Other platforms or FFTW distributions retain the portable pyFFTW bank.
 """
-from functools import lru_cache
-from pathlib import Path
 import ctypes
 import sys
 import weakref
+from concurrent.futures import ThreadPoolExecutor, wait
+from functools import lru_cache
+from itertools import count
+from pathlib import Path
 
 import numba
 import numpy as np
@@ -90,7 +92,9 @@ class NativeFFTBank:
     def __init__(self,kernels,library):
         from ._fft_bank import _planner_lock
         self._library = library
-        size = 1024
+        # Three 1,409-position overlap-save tiles cover a 4,096-position
+        # search chunk, reducing padded FFT work while retaining all positions.
+        size = 1536
         self.input = pyfftw.empty_aligned(size,'complex128')
         self.transformed = pyfftw.empty_aligned(size,'complex128')
         self.product = pyfftw.empty_aligned(size,'complex128')
@@ -120,6 +124,51 @@ class NativeFFTBank:
                  self._library.fftw_execute)
 
 
-def optional_native_bank(kernels):
+class ParallelNativeFFTBank:
+    """Execute independent filter rows with private plans and scratch."""
+
+    dispatch = 'numba-row-loop-parallel'
+
+    def __init__(self, kernels, library, workers):
+        from signal_processing.runtime._performance import place_owned_helper_thread
+
+        start = 0
+        self._groups = []
+        for rows in np.array_split(kernels, workers):
+            stop = start + len(rows)
+            self._groups.append((slice(start, stop), NativeFFTBank(rows, library)))
+            start = stop
+        indices = count()
+
+        def place_worker():
+            place_owned_helper_thread(next(indices))
+
+        self._executor = ThreadPoolExecutor(max_workers=workers - 1, thread_name_prefix='lte-fft',
+                                            initializer=place_worker)
+        size = len(self._groups[0][1].input)
+        self.write_powers(np.frombuffer(bytes((size+127)*16), np.complex128), 0,
+                          np.empty((len(kernels), size)), size, 0)
+
+    def write_powers(self, samples, start, powers, capacity, mirror_limit):
+        first_rows, first = self._groups[0]
+        pending = []
+        try:
+            for rows, bank in self._groups[1:]:
+                pending.append(self._executor.submit(
+                    bank.write_powers, samples, start, powers[rows], capacity, mirror_limit))
+            first.write_powers(samples, start, powers[first_rows], capacity, mirror_limit)
+        finally:
+            # All writes must finish before the receiver reuses or discards IQ.
+            wait(pending)
+        for future in pending:
+            future.result()
+
+
+def optional_native_bank(kernels, workers=1):
     library = _library()
-    return None if library is None else NativeFFTBank(kernels,library)
+    if library is None:
+        return None
+    workers = min(workers, len(kernels))
+    if workers > 1:
+        return ParallelNativeFFTBank(kernels, library, workers)
+    return NativeFFTBank(kernels, library)

@@ -20,6 +20,8 @@ class ArrayIQSource:
         block_size: int = 1024,
         start_sample: int = 0,
         start_timestamp_ns: int | None = None,
+        *,
+        repetitions: int = 1,
     ) -> None:
         if not isinstance(stream_info, StreamInfo):
             raise TypeError(f"stream_info must be a StreamInfo instance, got {type(stream_info)}")
@@ -30,9 +32,12 @@ class ArrayIQSource:
         if start_timestamp_ns is not None:
             if isinstance(start_timestamp_ns, bool) or not isinstance(start_timestamp_ns, (int, np.integer)) or start_timestamp_ns < 0:
                 raise ValueError(f"start_timestamp_ns must be an integer >= 0, got {start_timestamp_ns!r}")
+        if type(repetitions) is not int or repetitions < 1:
+            raise ValueError("repetitions must be a positive integer")
 
         self._stream_info = stream_info
         self._iq_data = _validate_and_freeze_iq_array(iq_data, "iq_data")
+        self._total_samples = len(self._iq_data) * repetitions
         self._block_size = int(block_size)
         self._start_sample = int(start_sample)
         self._start_timestamp_ns = int(start_timestamp_ns) if start_timestamp_ns is not None else None
@@ -47,16 +52,18 @@ class ArrayIQSource:
 
     @property
     def total_samples(self) -> int:
-        """Total sample count of underlying IQ buffer."""
-        return len(self._iq_data)
+        """Total sample count across the finite number of repetitions."""
+        return self._total_samples
 
     def read_block(self) -> IQBlock | None:
         """Read and return the next sequential IQBlock, or None on EOF."""
-        if self._cursor >= len(self._iq_data):
+        if self._cursor >= self._total_samples:
             return None
 
-        end_idx = min(self._cursor + self._block_size, len(self._iq_data))
-        block_iq = self._iq_data[self._cursor : end_idx]
+        first = self._cursor % len(self._iq_data)
+        count = min(self._block_size, len(self._iq_data) - first)
+        end_idx = self._cursor + count
+        block_iq = self._iq_data[first:first + count]
         block_start_sample = self._start_sample + self._cursor
 
         block_ts_ns: int | None = None

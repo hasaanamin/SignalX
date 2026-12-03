@@ -112,15 +112,20 @@ class PBCHDecoder:
     None for an ordinary CRC/semantic failure. No invalid MIB is published.
     """
 
-    def __init__(self, pci, *, backend='auto', threads=1):
+    def __init__(self, pci, *, backend='auto', threads=1, track_crc=False):
         if type(pci) is not int or not 0 <= pci < 504:
             raise ValueError("Invalid PCI")
+        if type(track_crc) is not bool:
+            raise ValueError("Invalid CRC tracking selection")
         self.pci = pci
         from ._native import initialize
         self.backend = initialize(backend, threads)
         self.threads = threads
         self._frames = []
+        self._track_crc = track_crc
+        self._last_crc = None
         self.attempted_frames = self.decoded_frames = 0
+        self.tracked_frames = 0
 
     @property
     def retained_frames(self):
@@ -147,6 +152,22 @@ class PBCHDecoder:
         soft = slot_soft_bits(grid, self.pci)
         frames = (frames+[(frame_start, soft)])[-4:]
         self.attempted_frames += 1
+        if self._last_crc is not None:
+            # A prior CRC identifies the expected quarter and port count.
+            # Require a fresh CRC and matching SFN and payload. If any check
+            # fails, run the complete hypothesis and combining search.
+            previous_start, previous_sfn, previous_mib, ports = self._last_crc
+            gap, remainder = divmod(frame_start-previous_start, 19200)
+            if not remainder:
+                sfn = (previous_sfn+gap) % 1024
+                quarter = sfn % 4
+                bits = recover_bch([soft[ports]], self.pci, quarter, ports,
+                                   backend=self.backend, threads=self.threads)
+                if (bits is not None and bits[:6] == previous_mib[:6]
+                        and bits[14:] == previous_mib[14:]
+                        and int(''.join(map(str, bits[6:14])),2) == sfn//4):
+                    self.tracked_frames += 1
+                    return self._accept(frames, LTEMIB(bits), ports, quarter, 1)
         # Prefer the newest frame alone. If it fails, combine only sequences
         # lying entirely within the hypothesized 40-ms BCH block.
         for count in range(1, len(frames)+1):
@@ -174,13 +195,20 @@ class PBCHDecoder:
                     found.append((mib, ports, quarter, count))
             if found:
                 # Ambiguous CRC-valid configurations are not silently selected.
-                self._frames = frames
                 if len(found) != 1:
+                    self._frames = frames
                     return None
-                self.decoded_frames += 1
-                return found[0]
+                return self._accept(frames, *found[0])
         self._frames = frames
         return None
+
+    def _accept(self, frames, mib, ports, quarter, count):
+        self._frames = frames
+        self.decoded_frames += 1
+        if self._track_crc:
+            sfn = 4*mib.system_frame_number_msb+quarter
+            self._last_crc = (frames[-1][0], sfn, mib.payload_bits, ports)
+        return mib, ports, quarter, count
 
 
 def extract_slot(samples, frame_start, base, frequency_offset_hz, *, average_cfo=False):

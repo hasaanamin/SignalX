@@ -14,7 +14,7 @@ class LTEChannel:
     outputs before the input horizon are released; no future zero tail is emitted.
     """
 
-    def __init__(self, input_rate):
+    def __init__(self, input_rate, *, native=False, single_precision=False):
         if input_rate not in (1_920_000., 2_000_000.):
             raise ValueError("Unsupported input rate")
         self.up, self.down = (24, 25) if input_rate == 2_000_000 else (1, 1)
@@ -22,7 +22,21 @@ class LTEChannel:
                      if self.up == 24 else np.ones(1))
         self.delay_ticks = (len(self.taps)-1)//2
         self.settling_samples = math.ceil((len(self.taps)-1)/self.down)
+        self._kernel = None
+        if native and self.up != 1:
+            from ._polyphase import PackedResampler
+
+            padded_size = math.ceil(len(self.taps) / self.up) * self.up
+            padded = np.pad(self.taps, (0, padded_size - len(self.taps)))
+            phases = np.ascontiguousarray(padded.reshape(-1, self.up).T[:, ::-1])
+            self._kernel = PackedResampler(phases, single_precision=single_precision)
         self.reset()
+
+    @property
+    def execution(self):
+        if self._kernel is not None and self._kernel.single_precision:
+            return 'numba-f32'
+        return 'identity' if self.up == 1 else ('numba' if self._kernel is not None else 'scipy')
 
     def reset(self):
         self._tail = np.empty(0, np.complex128)
@@ -46,9 +60,13 @@ class LTEChannel:
         end = self.input_count+len(iq)
         stop = (end*self.up+self.down-1)//self.down
         local_origin = self._base*self.up//self.down
-        filtered = upfirdn(self.taps, combined, up=self.up, down=self.down)
         start = self.output_count
-        result = filtered[start-local_origin:stop-local_origin].copy()
+        first, last = start-local_origin, stop-local_origin
+        if self._kernel is None:
+            filtered = upfirdn(self.taps, combined, up=self.up, down=self.down)
+            result = filtered[first:last].copy()
+        else:
+            result = self._kernel(combined, first, last)
         keep_from = max(0, ((end-math.ceil(len(self.taps)/self.up)-25)//25)*25)
         self._tail = combined[keep_from-self._base:].copy()
         self._base = keep_from

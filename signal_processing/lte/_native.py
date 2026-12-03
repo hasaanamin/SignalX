@@ -19,6 +19,22 @@ _warm_lock = threading.Lock()
 
 
 if numba is not None:
+    @numba.njit(cache=True, nogil=True)
+    def _resample_24_25(samples, phases, start, stop):
+        output = np.empty(stop - start, np.complex128)
+        width = phases.shape[1]
+        for i in range(len(output)):
+            newest, phase = divmod((start + i) * 25, 24)
+            oldest = newest - width + 1
+            real = imag = 0.
+            for j in range(max(0, -oldest), width):
+                value = samples[oldest + j]
+                tap = phases[phase, j]
+                real += value.real * tap
+                imag += value.imag * tap
+            output[i] = complex(real, imag)
+        return output
+
     @numba.njit(cache=True,nogil=True)
     def _group_power_slice(powers,groups,offset,count,capacity,mirror_limit):
         mirrored = min(count,max(0,mirror_limit-offset))
@@ -164,38 +180,64 @@ if numba is not None:
         return result,selected_branches,selected_positions,refined
 
     @numba.njit(cache=True,nogil=True,inline="never")
-    def _subspace_dots(samples,base,start,repeats,energy,templates,result,selected_branches,selected_positions,refined,accumulated,real,imag,maximum):
-        accumulated[:refined] = 0.
-        for repeat in range(repeats):
-            real[:refined] = 0.
-            imag[:refined] = 0.
-            origin = start-base-repeat*9600
-            # Independent dot products run across columns; each retains its
-            # original chronological 128-term accumulation, without fast math.
-            for k in range(128):
-                for i in range(refined):
-                    value = samples[origin+selected_positions[i]+k]
-                    template = templates[selected_branches[i],k]
-                    real[i] += value.real*template.real-value.imag*template.imag
-                    imag[i] += value.real*template.imag+value.imag*template.real
-            for i in range(refined):
-                accumulated[i] += real[i]*real[i]+imag[i]*imag[i]
+    def _subspace_dots(samples,base,start,repeats,energy,templates,result,selected_branches,selected_positions,refined,maximum):
         maximum[0] = 0.
         for i in range(refined):
             branch,j = selected_branches[i],selected_positions[i]
-            result[branch,j] = accumulated[i]*energy[j]
+            power = 0.
+            # Read each IQ window and template row contiguously. Summation
+            # order within a dot and across repeats remains unchanged.
+            for repeat in range(repeats):
+                origin = start-base-repeat*9600+j
+                real = imag = 0.
+                for k in range(128):
+                    value = samples[origin+k]
+                    template = templates[branch,k]
+                    real += value.real*template.real-value.imag*template.imag
+                    imag += value.real*template.imag+value.imag*template.real
+                power += real*real+imag*imag
+            result[branch,j] = power*energy[j]
             maximum[0] = max(maximum[0],result[branch,j])
         return result,refined
 
 
-    def _subspace_refine(samples,base,powers,energies,start,stop,repeats,capacity,cutoffs,templates,workspace,limit=None):
+    @numba.njit(cache=True, nogil=True)
+    def _tighten_subspace_candidates(powers, energy, start, repeats, capacity,
+                                     cutoffs, coefficients, branches, positions, count):
+        # Minkowski's inequality across the repeated observations gives a
+        # second upper bound using each basis direction separately.
+        offsets = np.empty(repeats, np.int64)
+        for repeat in range(repeats):
+            offsets[repeat] = (start - repeat * 9600) % capacity
+        kept = 0
+        for i in range(count):
+            branch, position = branches[i], positions[i]
+            first = (branch % 3) * 7
+            bound = 0.
+            for direction in range(7):
+                total = 0.
+                for repeat in range(repeats):
+                    total += powers[first + direction, offsets[repeat] + position]
+                bound += coefficients[branch, direction] * np.sqrt(total * energy[position])
+            if bound >= cutoffs[branch, 2]:
+                branches[kept], positions[kept] = branch, position
+                kept += 1
+        return kept
+
+
+    def _subspace_refine(samples,base,powers,energies,start,stop,repeats,capacity,cutoffs,templates,workspace,limit=None,
+                         directional=None):
         energy,projections,maxima = _subspace_project(powers,energies,start,stop,repeats,capacity,*workspace[:3])
         result,branches,positions,count = _subspace_select(energy,projections,maxima,cutoffs,templates,stop-start,
-                                                          *workspace[3:7],*workspace[10:12])
+                                                          *workspace[3:9])
+        if directional is not None and limit is not None and count > limit:
+            direction_powers, coefficients = directional
+            count = _tighten_subspace_candidates(direction_powers, energy, start, repeats, capacity,
+                                                   cutoffs, coefficients, branches, positions, count)
+            workspace[6][0] = count
         if limit is not None and count > limit:
             return None,count
-        _subspace_dots(samples,base,start,repeats,energy,templates,result,branches,positions,count,
-                       *workspace[7:10],workspace[-1])
+        _subspace_dots(samples,base,start,repeats,energy,templates,result,branches,positions,count,workspace[-1])
         return result[:,:stop-start],count
 
     @numba.njit(cache=True,nogil=True)
@@ -231,9 +273,8 @@ if numba is not None:
         return squared[:len(samples)-127]
 
     @numba.njit(cache=True,nogil=True)
-    def _ring_scores(powers, energies, start, stop, repeats, capacity):
+    def _ring_normalization(energies, start, stop, repeats, capacity):
         count = stop-start
-        result = np.empty((len(powers),count))
         energy = np.zeros(count)
         offsets = np.empty(repeats,np.int64)
         for repeat in range(repeats):
@@ -243,6 +284,28 @@ if numba is not None:
                 energy[j] += energies[offset+j]
         for j in range(count):
             energy[j] = 1/(62*energy[j]) if energy[j] > 0 else 0.
+        return offsets, energy
+
+    @numba.njit(cache=True,nogil=True)
+    def _ring_has_peak(powers, energies, start, stop, capacity, threshold):
+        """Reject an exact four-repeat query without writing a score matrix."""
+        offsets, scale = _ring_normalization(energies,start,stop,4,capacity)
+        a,b,c,d = offsets[0],offsets[1],offsets[2],offsets[3]
+        for branch in range(len(powers)):
+            found = False
+            for j in range(stop-start):
+                total = ((powers[branch,a+j]+powers[branch,b+j])
+                         +powers[branch,c+j])+powers[branch,d+j]
+                found |= total*scale[j] >= threshold
+            if found:
+                return True
+        return False
+
+    @numba.njit(cache=True,nogil=True)
+    def _ring_scores(powers, energies, start, stop, repeats, capacity):
+        count = stop-start
+        result = np.empty((len(powers),count))
+        offsets,energy = _ring_normalization(energies,start,stop,repeats,capacity)
         if repeats == 4:
             a,b,c,d = offsets[0],offsets[1],offsets[2],offsets[3]
             for branch in range(len(powers)):
@@ -277,25 +340,30 @@ if numba is not None:
                 real, imag = value.real, value.imag
                 destination[branch, offset+j] = real*real+imag*imag
 
-    @numba.njit(cache=True, nogil=True)
+    @numba.njit(cache=True, inline='always', fastmath={'reassoc','contract'})
+    def _complex_dot(samples, template, start):
+        real = imag = 0.
+        for j in range(len(template)):
+            sample, weight = samples[start+j], template[j]
+            real += sample.real*weight.real - sample.imag*weight.imag
+            imag += sample.real*weight.imag + sample.imag*weight.real
+        return complex(real,imag)
+
+    @numba.njit(cache=True, nogil=True, fastmath={'reassoc','contract'})
     def _frequency_dots(samples, templates):
-        """Small exact complex reductions without a BLAS thread-team dispatch."""
+        """Small double-precision vector reductions without a BLAS dispatch."""
         result = np.empty((len(samples),len(templates)),np.complex128)
         for repeat in range(len(samples)):
             for frequency in range(len(templates)):
-                total = 0j
-                for j in range(128):
-                    total += samples[repeat,j]*templates[frequency,j]
-                result[repeat,frequency] = total
+                result[repeat,frequency] = _complex_dot(samples[repeat],templates[frequency],0)
         return result
 
-    @numba.njit(cache=True, nogil=True)
+    @numba.njit(cache=True, nogil=True, fastmath={'reassoc','contract'})
     def _tracking_scores(samples, positions, repeats, templates):
-        """Direct received-window reductions; no prefix subtraction/fast math."""
+        """Double-precision reductions on each received window and branch."""
         scores = np.zeros((len(positions),len(templates)),np.float64)
         for k in range(len(positions)):
             energy = 0.
-            powers = np.zeros(len(templates))
             for repeat in range(repeats):
                 start = positions[k]-repeat*9600
                 local_energy = 0.
@@ -304,13 +372,41 @@ if numba is not None:
                     local_energy += value.real*value.real+value.imag*value.imag
                 energy += local_energy
                 for branch in range(len(templates)):
-                    dot = 0j
-                    for j in range(128):
-                        dot += samples[start+j]*templates[branch,j]
-                    powers[branch] += dot.real*dot.real+dot.imag*dot.imag
+                    dot = _complex_dot(samples,templates[branch],start)
+                    scores[k,branch] += dot.real*dot.real+dot.imag*dot.imag
             if energy > 0:
                 for branch in range(len(templates)):
-                    scores[k,branch] = powers[branch]/(62*energy)
+                    scores[k,branch] /= 62*energy
+        return scores
+
+    @numba.njit(cache=True, nogil=True, fastmath={'reassoc','contract'})
+    def _cached_tracking_scores(samples, base, first, stop, tags, statistics, templates):
+        """Reuse matched-filter power and energy for identical received windows."""
+        repeats = len(tags)
+        scores = np.zeros((stop-first, len(templates)), np.float64)
+        for k in range(stop-first):
+            energy = 0.
+            for repeat in range(repeats):
+                position = first+k-repeat*9600
+                row, column = (position//9600) % repeats, position % tags.shape[1]
+                cached = statistics[row,column]
+                if tags[row,column] != position:
+                    start = position-base
+                    local_energy = 0.
+                    for j in range(128):
+                        value = samples[start+j]
+                        local_energy += value.real*value.real+value.imag*value.imag
+                    cached[0] = local_energy
+                    for branch in range(len(templates)):
+                        dot = _complex_dot(samples,templates[branch],start)
+                        cached[branch+1] = dot.real*dot.real+dot.imag*dot.imag
+                    tags[row,column] = position
+                energy += cached[0]
+                for branch in range(len(templates)):
+                    scores[k,branch] += cached[branch+1]
+            if energy > 0:
+                for branch in range(len(templates)):
+                    scores[k,branch] /= 62*energy
         return scores
 
     @numba.njit(cache=True, nogil=True)
@@ -324,20 +420,19 @@ if numba is not None:
                 output[repeat,hypothesis] = total
         return output
 
-    @numba.njit(cache=True, nogil=True)
+    @numba.njit(cache=True, nogil=True, fastmath={'reassoc','contract'})
     def _integrated_sss(spectra, bins, pss, bank):
         """Received PSS/SSS channel smoothing and all 336 SSS hypotheses.
 
-        Accumulate in chronological repeat order, with the existing alternating
-        half-frame permutation. Each channel half has its own truncated 11-bin
-        moving average; no smoothing crosses DC. No fast math or BLAS team.
+        Equalize each half-frame separately, then accumulate its bins into one
+        of the two SSS phases. Every hypothesis still uses both phases and the
+        energy of every received pair.
         """
         repeats = spectra.shape[1]
-        accumulated = np.zeros(336, np.complex128)
+        combined = np.zeros((2,62), np.complex128)
+        channel = np.empty(62, np.complex128)
         total_energy = 0.
         for repeat in range(repeats):
-            channel = np.empty(62, np.complex128)
-            equalized = np.empty(62, np.complex128)
             for j in range(62):
                 channel[j] = spectra[0, repeat, bins[j]]*pss[j].conjugate()
             for j in range(62):
@@ -347,19 +442,17 @@ if numba is not None:
                 for k in range(lo, hi):
                     smooth += channel[k]
                 value = spectra[1, repeat, bins[j]]*(smooth/(hi-lo)).conjugate()
-                equalized[j] = value
+                combined[repeat % 2,j] += value
                 total_energy += value.real*value.real+value.imag*value.imag
-            for hypothesis in range(336):
-                index = hypothesis ^ (repeat % 2)
-                dot = 0j
-                for j in range(62):
-                    dot += bank[index, j]*equalized[j]
-                accumulated[hypothesis] += dot
         scores = np.zeros(336)
         if total_energy > 0:
-            for j in range(336):
-                value = accumulated[j]
-                scores[j] = (value.real*value.real+value.imag*value.imag)/(repeats*62*total_energy)
+            for hypothesis in range(336):
+                real = imag = 0.
+                for j in range(62):
+                    a,b = bank[hypothesis,j],bank[hypothesis ^ 1,j]
+                    real += a*combined[0,j].real + b*combined[1,j].real
+                    imag += a*combined[0,j].imag + b*combined[1,j].imag
+                scores[hypothesis] = (real*real+imag*imag)/(repeats*62*total_energy)
         return scores
 
     @numba.njit(cache=True, nogil=True)
@@ -598,17 +691,23 @@ def _warm_sync():
         _subspace_refine(np.frombuffer(bytes(40000*16),np.complex128),0,
                          np.zeros((21,2048)),np.ones(2048),30000,30008,4,1024,
                          np.ones((27,3)),np.ones((27,128),np.complex128),subspace_workspace(8,27))
+        _tighten_subspace_candidates(np.zeros((21,2048)),np.ones(8),30000,4,1024,
+                                     np.ones((27,3)),np.ones((27,7)),np.zeros(8,np.int64),
+                                     np.zeros(8,np.int64),1)
         _repair_small_powers(np.frombuffer(bytes(512*16),np.complex128),np.ones(385),
                              np.ones((1,128),np.complex128),np.empty((1,1024)),0,512,385)
         _window_energy(np.frombuffer(bytes(512*16),np.complex128))
         _group_power_slice(np.zeros((21,1024)),np.empty((6,1024)),0,385,512,385)
         _subthreshold_tone(np.frombuffer(bytes(512*16),np.complex128),np.ones((27,128),np.complex128),.1)
         _ring_scores(np.zeros((1,1024)),np.zeros(1024),0,64,1,512)
+        _ring_has_peak(np.zeros((1,1024)),np.ones(1024),0,64,512,.10)
         # Same readonly/memory-layout signatures used by immutable IQ history
         # and standards banks. No first-input compilation or stream advancement.
         samples = np.frombuffer(bytes(40000*16),np.complex128)
         bank = np.frombuffer(np.ones((336,62)).tobytes(),np.float64).reshape(336,62)
         _tracking_scores(samples,np.array([30000]),4,np.ones((27,128),np.complex128))
+        _cached_tracking_scores(samples,0,30000,30001,np.full((4,64),-1,np.int64),
+                                np.empty((4,64,10)),np.ones((9,128),np.complex128))
         _sss_scores(bank,np.ones((4,62),np.complex128))
         from .sequences import SYNC_BINS, pss_sequence
         _integrated_sss(np.ones((2,4,128),np.complex128),SYNC_BINS,pss_sequence(0),bank)
@@ -646,5 +745,4 @@ def subspace_workspace(count,branches):
     return (np.empty(count),np.empty((6,count)),np.empty(6),
             np.zeros((branches,count)),np.empty(branches*count,np.int64),
             np.empty(branches*count,np.int64),np.zeros(1,np.int64),
-            np.empty(branches*count),np.empty(branches*count),np.empty(branches*count),
             np.empty((3,count),np.int64),np.empty(3,np.int64),np.zeros(1))

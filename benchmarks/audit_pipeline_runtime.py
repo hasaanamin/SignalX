@@ -10,19 +10,20 @@ import dataclasses
 import hashlib
 import json
 import math
-from pathlib import Path
 import platform
 import time
+from pathlib import Path
 
 # Keep spawn bootstrap acquisition-only. Heavy DSP/evaluator imports belong in
 # their parent execution functions, not in every file-reader interpreter.
 
 
 def environment():
-    import numpy as np
-    import scipy
     import os
+
+    import numpy as np
     import psutil
+    import scipy
     return dict(platform=platform.platform(), python=platform.python_version(),
                 process_cpu_affinity=psutil.Process().cpu_affinity(),
                 numpy=np.__version__, scipy=scipy.__version__,
@@ -33,8 +34,10 @@ def environment():
 
 def prepare(path, seconds, snr=-5., *, sample_rate_hz=2_000_000., max_seconds=30.):
     from functools import lru_cache
+
     import numpy as np
     from scipy.signal import resample_poly
+
     from tests.lte_pbch_fixture import slot_grids
     total = round(seconds*sample_rate_hz)
     if sample_rate_hz not in (1_920_000., 2_000_000.):
@@ -47,6 +50,12 @@ def prepare(path, seconds, snr=-5., *, sample_rate_hz=2_000_000., max_seconds=30
     data_rng, noise_rng = np.random.default_rng(20261019), np.random.default_rng(1151)
     carriers = np.r_[np.arange(-36, 0), np.arange(1, 37)] % 128
     sync = np.r_[np.arange(-31, 0), np.arange(1, 32)] % 128
+    symbols = np.arange(140)
+    prefixes = 9 + (symbols % 7 == 0)
+    lengths = 128 + prefixes
+    symbol_start = np.r_[0, np.cumsum(lengths[:-1])]
+    symbol = np.repeat(symbols, lengths)
+    native_indices = 128*symbol + (np.arange(19200)-symbol_start[symbol]-prefixes[symbol]) % 128
 
     @lru_cache(maxsize=1024)
     def broadcast_grid(phase):
@@ -68,8 +77,7 @@ def prepare(path, seconds, snr=-5., *, sample_rate_hz=2_000_000., max_seconds=30
             grid[symbol] = 0
             grid[symbol, sync] = pss if symbol in (6, 76) else sss[int(symbol == 75)]
         useful = np.fft.ifft(grid, axis=1)*np.sqrt(128)
-        return np.concatenate([np.r_[row[-(10 if l % 7 == 0 else 9):], row]
-                               for l, row in enumerate(useful)])
+        return useful.ravel()[native_indices]
 
     frame_length = round(sample_rate_hz/100)
     frames = math.ceil(max(0, total-431)/frame_length)
@@ -110,35 +118,45 @@ def prepare(path, seconds, snr=-5., *, sample_rate_hz=2_000_000., max_seconds=30
                 environment=environment())
 
 
-def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, sample_rate_hz=2_000_000., scoring_backend='precomputed', fft_workers=1, sync_backend='numpy', decode_cadence='every_frame', source_backend='thread', pin_primary_host=False, progress_seconds=0, priority_class="normal",dsp_wait='block',core_owner=None):
+def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, sample_rate_hz=2_000_000., scoring_backend='precomputed', fft_workers=1, sync_backend='numpy', decode_cadence='every_frame', source_backend='thread', pin_primary_host=False, progress_seconds=0, priority_class="normal",dsp_wait='block',core_owner=None, file_backend='buffered', blind_prefilter=None, block_size=16384, source_cpus=None):
     import numpy as np
+
     from signal_processing.core import StreamInfo
-    from signal_processing.lte import LTEBroadcastReceiver,LTESyncConfig,LTEBroadcastBatch
+    from signal_processing.lte import LTEBroadcastBatch, LTEBroadcastReceiver, LTESyncConfig
     from signal_processing.runtime import SourceRunner
-    from signal_processing.sources import RecordedFileIQSource,ReplayIQSource,SourceMetadata
+    from signal_processing.sources import RecordedFileIQSource, ReplayIQSource, SourceMetadata
     from tests.lte_pbch_fixture import frame_fixture
     if scoring_backend not in ('inline', 'precomputed'):
         raise ValueError('Scoring backend must be inline or precomputed')
     if dsp_wait not in ('spin','block') or (dsp_wait == 'spin' and source_backend != 'process'):
         raise ValueError('Spin wait requires the isolated source backend')
-    if (pin_primary_host or priority_class != "normal") and source_backend != 'process':
+    if (pin_primary_host or source_cpus is not None or priority_class != "normal") and source_backend != 'process':
         raise ValueError('Host placement experiment requires the isolated source backend')
+    if pin_primary_host and source_cpus is not None:
+        raise ValueError('Choose either primary-host placement or explicit source CPUs')
     initialization_started = time.perf_counter()
     stream = StreamInfo("runtime-audit", "encoded-synthetic-file", sample_rate_hz, 2.14e9)
     config = LTESyncConfig.low_snr(sample_rate_hz) if profile == "low_snr" else LTESyncConfig(input_sample_rate_hz=sample_rate_hz)
     receiver = LTEBroadcastReceiver(stream, config, bch_backend=bch_backend, numba_threads=numba_threads, fft_workers=fft_workers,
-                                    measure_timing=True,sync_backend=sync_backend,decode_cadence=decode_cadence)
-    replay = ReplayIQSource(RecordedFileIQSource(path, stream, 16384),
+                                    measure_timing=True,sync_backend=sync_backend,decode_cadence=decode_cadence,
+                                    blind_prefilter=blind_prefilter)
+    replay = ReplayIQSource(RecordedFileIQSource(path, stream, block_size),
         scheduled=scheduled, lateness_budget_s=.01, metadata=SourceMetadata(), owns_source=True)
-    runner = SourceRunner(replay, capacity=16, max_block_samples=16384, owns_source=True)
+    runner = SourceRunner(replay, capacity=16, max_block_samples=block_size, owns_source=True)
     if source_backend == 'process':
-        from signal_processing.runtime.process_source_runner import ProcessSourceRunner, ReplayFileFactory
-        runner = ProcessSourceRunner(ReplayFileFactory(str(path.resolve()),stream,scheduled=scheduled),stream,
-                                     capacity=16,max_block_samples=16384,performance_qos=priority_class == 'high',
-                                     acquisition_cpus=[2,3] if pin_primary_host else None)
+        from signal_processing.runtime.process_source_runner import (
+            ProcessSourceRunner,
+            ReplayFileFactory,
+        )
+        runner = ProcessSourceRunner(ReplayFileFactory(str(path.resolve()),stream,block_size,scheduled=scheduled,
+                                                       read_backend=file_backend),stream,
+                                     capacity=16,max_block_samples=block_size,performance_qos=priority_class == 'high',
+                                     acquisition_cpus=[2,3] if pin_primary_host else source_cpus)
     elif source_backend != 'thread':
         raise ValueError('source_backend must be thread or process')
     lag, processing = collections.deque(maxlen=4096), collections.deque(maxlen=4096)
+    from signal_processing.runtime._latency import LatencyHistogram
+    latency_all = LatencyHistogram()
     maximum = 0.
     results = collections.Counter()
     frame_length = round(sample_rate_hz/100)
@@ -236,6 +254,7 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
                 delay = max(0., (time.perf_counter_ns()-anchor)/1e6) if anchor is not None else 0.
                 maximum = max(maximum, delay)
                 lag.append(delay)
+                latency_all.observe(delay)
                 if len(first_blocks) < 128:
                     first_blocks.append((lease.envelope.block.sequence_number, delay, processing[-1]))
             except Exception:
@@ -266,11 +285,12 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
         except Exception as exc:
             failures.append(f"source cleanup: {type(exc).__name__}: {exc}")
         if original_affinity is not None:
-            parent.cpu_affinity(original_affinity);parent.nice(original_priority)
+            parent.cpu_affinity(original_affinity)
+            parent.nice(original_priority)
     if core_owner is not None:
         core_owner.close()
-    if last_input_anchor is not None:
-        eof_tail_latency_ms=max(0.,(time.perf_counter_ns()-last_input_anchor)/1e6)
+    shutdown_tail_latency_ms = (max(0.,(time.perf_counter_ns()-last_input_anchor)/1e6)
+                                if last_input_anchor is not None else None)
     elapsed = time.perf_counter()-started
     r = runner.snapshot()
     s = runner.source_snapshot() if source_backend == 'process' else replay.snapshot()
@@ -281,7 +301,7 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
     acquisition = (balanced and r.processed_samples == s.total_samples and not s.expired_samples
         and not r.queue_dropped_samples and not r.failed_samples and not r.cancelled_samples
         and not r.unaccepted_cancelled_samples and not r.outstanding_deliveries and not failures)
-    lag_passed = bool(lag) and float(np.percentile(lag, 99)) <= 50 and maximum <= 100
+    lag_passed = bool(lag) and latency_all.percentiles([99])[0] <= 50 and maximum < 100
     protocol = (results["verified_mibs"] == frames and not any(results[k] for k in
                 ("wrong_confirmed_pci", "wrong_mibs_or_timing", "foreign_frame_results", "duplicate_mibs")))
     correct_results = results["verified_mibs"] > 0 and not any(results[k] for k in
@@ -298,9 +318,9 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
     sync_correct = results['confirmed_observations'] > 0 and not results['wrong_confirmed_pci'] and not results['sync_outside_timing_tolerance']
     return dict(scope="file source/runner + LTE synchronization/PBCH/MIB; no generic features",
         first_blocks_sequence_latency_processing_ms=first_blocks,
-        profile=profile, scheduled=scheduled, sample_rate_hz=sample_rate_hz, block_size=16384,
-        source_backend=source_backend,
-        pin_primary_host=pin_primary_host,
+        profile=profile, scheduled=scheduled, sample_rate_hz=sample_rate_hz, block_size=block_size,
+        source_backend=source_backend, file_backend=file_backend if source_backend == 'process' else 'mmap',
+        pin_primary_host=pin_primary_host, acquisition_cpus=source_cpus,
         priority_class=priority_class,
         acquisition_scheduling=runner.source_execution() if source_backend == 'process' else None,
         source_startup_seconds=source_startup_seconds,
@@ -308,6 +328,7 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
             and eof_tail_latency_ms is not None and eof_tail_latency_ms < 10
             and sync_correct and decoding_blocks and r.state=='CLOSED'),
         flush_seconds=flush_seconds,eof_tail_latency_ms=eof_tail_latency_ms,
+        shutdown_tail_latency_ms=shutdown_tail_latency_ms,
         last_input_scheduled_monotonic_ns=last_input_anchor,
         execution=receiver.execution, initialization_seconds=initialization,
         scoring_backend=scoring_backend, validation_setup_seconds=validation_setup_seconds,
@@ -321,8 +342,10 @@ def lte(path, profile, *, scheduled=True, bch_backend='auto', numba_threads=1, s
         elapsed_seconds=elapsed, consumed_samples=r.processed_samples, total_samples=s.total_samples,
         acquisition_fraction=r.processed_samples/s.total_samples,
         sample_accounting_balanced=balanced, acquisition_passed=acquisition,
-        latency_ms_percentiles=np.percentile(lag, [50, 95, 99]).tolist() if lag else [],
-        max_latency_ms=maximum, latency_scope="percentiles last <=4096 blocks; max whole run",
+        latency_ms_percentiles=latency_all.percentiles([50, 95, 99]),
+        latency_tail_ms_percentiles=np.percentile(lag, [50, 95, 99]).tolist() if lag else [],
+        latency_statistics=latency_all.snapshot(),
+        max_latency_ms=maximum, latency_scope="whole-run percentiles (conservative 0.01-ms buckets); max whole run",
         processing_ms_percentiles=np.percentile(processing, [50, 95, 99, 100]).tolist() if processing else [],
         latency_gate_passed=lag_passed, latency_limits_ms=dict(p99=50, maximum=100),
         results=dict(results), expected_pbch_frames=frames, missing_verified_mibs=frames-int(seen.sum()),
