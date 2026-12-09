@@ -25,13 +25,15 @@ from signal_processing.ui.wideband_measurements import measure_band, peak_index,
 
 class WidebandPage(QWidget):
     completed = pyqtSignal(str, object, str)
-    live_fault = pyqtSignal(str)
+    channel_selected = pyqtSignal(object)
+    recording_opened = pyqtSignal(object)
 
     def __init__(self, make_plot):
         super().__init__()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wideband-analysis")
-        self._analyzer = data.ChannelAnalyzer()
         self._capture = self._history = self._monitor = None
+        self._recorder = self._last_recording = None
+        self._analysis_pending = False
         self._max_hold_db = self._hold_start_sample = None
         self._reference = None
         self._row = 0
@@ -44,13 +46,29 @@ class WidebandPage(QWidget):
         self.open_file = QPushButton("Open IQ file…")
         self.pluto = QPushButton("Start Pluto…")
         self.freeze = QPushButton("Freeze view")
+        self.record = QPushButton("Record IQ…")
+        self.open_saved = QPushButton("Open saved recording in Deep Analysis")
+        self.open_saved.hide()
         self.analyze = QPushButton("Analyze selected channel")
         self.analyze.setProperty("role", "primary")
-        for button in (self.demo, self.open_file, self.pluto, self.freeze):
+        for button in (self.demo, self.open_file, self.pluto, self.freeze, self.record):
             controls.addWidget(button)
         controls.addStretch()
         controls.addWidget(self.analyze)
         layout.addLayout(controls)
+        self.demo_channels = QWidget()
+        demo_controls = QHBoxLayout(self.demo_channels)
+        demo_controls.setContentsMargins(0, 0, 0, 0)
+        demo_controls.addWidget(QLabel("Synthetic channels"))
+        self.demo_selectors = {}
+        for channel in data.DEMO_CHANNELS:
+            button = QPushButton(f"{channel.name}  {channel.center_hz / 1e6:+.2f} MHz")
+            button.clicked.connect(lambda _, selected=channel: self._select_demo_channel(selected))
+            demo_controls.addWidget(button)
+            self.demo_selectors[channel.name] = button
+        demo_controls.addStretch()
+        self.demo_channels.hide()
+        layout.addWidget(self.demo_channels)
         self.status = QLabel("Open a recording, connect a Pluto, or try the simultaneous-signal demo.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -130,6 +148,15 @@ class WidebandPage(QWidget):
         self.cursor.setZValue(11)
         self.cursor.hide()
         self.waterfall.addItem(self.cursor, ignoreBounds=True)
+        self.demo_labels = []
+        for channel in data.DEMO_CHANNELS:
+            tag = pg.TextItem(channel.name, color="#e9f0f7", anchor=(.5, 0),
+                              fill=pg.mkBrush(11, 20, 30, 220), border=pg.mkPen("#456478"))
+            tag.setPos(channel.center_hz / 1e6, 5)
+            tag.setZValue(12)
+            tag.hide()
+            self.waterfall.addItem(tag, ignoreBounds=True)
+            self.demo_labels.append(tag)
         self.waterfall.scene().sigMouseClicked.connect(self._pick_time_and_frequency)
         layout.addWidget(self.waterfall, 3)
 
@@ -146,12 +173,15 @@ class WidebandPage(QWidget):
         self.result.setWordWrap(True)
         self.result.setMinimumHeight(35)
         layout.addWidget(self.result)
+        layout.addWidget(self.open_saved, alignment=Qt.AlignmentFlag.AlignLeft)
         self.region.sigRegionChanged.connect(self._describe_selection)
         self.region.sigRegionChanged.connect(self._update_limit)
         self.demo.clicked.connect(lambda: self._load(data.example, demo=True))
         self.open_file.clicked.connect(self._choose_recording)
         self.pluto.clicked.connect(self.choose_pluto)
         self.freeze.clicked.connect(self._toggle_freeze)
+        self.record.clicked.connect(self._record_iq)
+        self.open_saved.clicked.connect(lambda: self.recording_opened.emit(self._last_recording))
         self.analyze.clicked.connect(self._analyze)
         self.trace_mode.currentIndexChanged.connect(self._update_trace)
         self.reset_hold.clicked.connect(self._reset_max_hold)
@@ -166,17 +196,25 @@ class WidebandPage(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(180)
         self._timer.timeout.connect(self._poll_live)
+        self._record_timer = QTimer(self, interval=150)
+        self._record_timer.timeout.connect(self._update_recording)
         self._update_controls()
 
     def _update_controls(self):
         running = self._monitor is not None
-        self.demo.setEnabled(not running and not self._busy)
-        self.open_file.setEnabled(not running and not self._busy)
-        self.pluto.setEnabled(not self._busy)
+        recording = self.recording_in_progress
+        self.demo.setEnabled(not running and not self._busy and not recording)
+        self.open_file.setEnabled(not running and not self._busy and not recording)
+        self.pluto.setEnabled(not self._busy and not recording)
         self.pluto.setText("Stop Pluto" if running else "Start Pluto…")
         self.freeze.setText("Resume live view" if self._frozen else "Freeze view")
         self.freeze.setEnabled(running and not self._busy and self._capture is not None)
-        self.analyze.setEnabled(not self._busy and self._capture is not None)
+        self.analyze.setEnabled(not self._busy and not self._analysis_pending and self._capture is not None)
+        saving = recording and self._recorder.input_done.is_set()
+        self.record.setText("Saving IQ…" if saving else "Stop recording" if recording else "Record IQ…")
+        self.record.setEnabled((recording and not saving) or
+                               (not recording and not self._busy and (running or self._capture is not None)))
+        self.open_saved.setVisible(self._last_recording is not None)
         has_spectrum = self._history is not None
         self.trace_mode.setEnabled(has_spectrum)
         self.reset_hold.setEnabled(has_spectrum and self.trace_mode.currentData() == "max_hold")
@@ -245,6 +283,56 @@ class WidebandPage(QWidget):
             return monitor.snapshot(-1)
         return self._capture
 
+    @property
+    def recording_in_progress(self):
+        return self._recorder is not None and not self._recorder.done.is_set()
+
+    def set_analysis_pending(self, pending):
+        self._analysis_pending = pending
+        self._update_controls()
+
+    def _record_iq(self):
+        if self.recording_in_progress:
+            self._recorder.finish()
+            self._update_recording()
+            return
+        monitor, capture = self._monitor, self._capture
+        if monitor is None and capture is None:
+            return
+        if monitor is not None:
+            seconds, accepted = QInputDialog.getDouble(self, "Record live IQ", "Duration (seconds)",
+                                                        1, .05, 300, decimals=2)
+            if not accepted:
+                return
+        filename, _ = QFileDialog.getSaveFileName(self, "Save raw IQ", "recording.sigmf-meta",
+                                                  "SigMF recordings (*.sigmf-meta)")
+        if not filename:
+            return
+        path = Path(filename)
+        try:
+            self._recorder = (monitor.start_recording(path, seconds) if monitor is not None
+                              else data.record_snapshot(path, capture))
+        except (OSError, ValueError) as error:
+            self.result.setText(str(error))
+            return
+        self._record_timer.start()
+        self._update_recording()
+
+    def _update_recording(self):
+        recorder = self._recorder
+        if recorder.done.is_set():
+            self._record_timer.stop()
+            self._recorder = None
+            if recorder.error:
+                self.result.setText(f"Recording failed · {recorder.error}")
+            else:
+                self._last_recording = recorder.path
+                self.result.setText(f"Saved {recorder.accepted_samples:,} raw IQ samples · {recorder.path.name}")
+        else:
+            state = "Saving IQ" if recorder.input_done.is_set() else "Recording IQ"
+            self.result.setText(f"{state} · {recorder.accepted_samples / recorder.rate_hz:.2f} s")
+        self._update_controls()
+
     def choose_pluto(self, *, dialog_parent=None):
         if self._monitor is not None:
             self._monitor.stop()
@@ -296,6 +384,7 @@ class WidebandPage(QWidget):
         self.band_overlay.hide()
         self.cursor.hide()
         self.selection.setText("Drag the spectrum band edges to select a channel. Click the waterfall to choose frequency and time.")
+        self._show_demo_channels(False)
 
     def _poll_live(self):
         monitor = self._monitor
@@ -307,7 +396,6 @@ class WidebandPage(QWidget):
             self._frozen = True
             if monitor.error:
                 self.status.setText(f"Pluto stopped · {monitor.error}")
-                self.live_fault.emit(monitor.error)
             else:
                 self.status.setText("Pluto stopped. The last displayed snapshot is available for analysis.")
             self._update_controls()
@@ -339,8 +427,19 @@ class WidebandPage(QWidget):
             self._describe_capture()
         lo, hi = (edge * 1e6 for edge in self.region.getRegion())
         time_ms = float(history.row_times_ms[self._row])
-        self.result.setText("Isolating the selected channel and running receiver analysis…")
-        self._submit("analysis", lambda: (lo, hi, self._analyzer.analyze(capture, time_ms, lo, hi)))
+        self.channel_selected.emit(data.ChannelSelection(capture, time_ms, lo, hi, history,
+                                                         self.trace_mode.currentText(), self._trace_db()))
+
+    def _show_demo_channels(self, visible):
+        self.demo_channels.setVisible(visible)
+        for tag in self.demo_labels:
+            tag.setVisible(visible)
+
+    def _select_demo_channel(self, channel):
+        lo = (channel.center_hz - channel.width_hz / 2) / 1e6
+        hi = (channel.center_hz + channel.width_hz / 2) / 1e6
+        self.region.setRegion((lo, hi))
+        self._show_row(int(np.searchsorted(self._history.row_times_ms, 70, side="right") - 1))
 
     def _complete(self, kind, result, error):
         if self._closed:
@@ -361,34 +460,6 @@ class WidebandPage(QWidget):
             capture, history, demo = result
             self._display(capture, history, reset=True, demo=demo)
             self.result.clear()
-        elif kind == "analysis":
-            lo, hi, output = result
-            decision = output.decision
-            prefix = (f"{(lo + hi) / 2e6:+.3f} MHz · {(hi - lo) / 1e3:.0f} kHz · "
-                      f"source time {output.source_time_ms:.1f} ms · {output.rate_hz / 1e6:g} MS/s isolated IQ")
-            if decision.lte_mib:
-                mib = decision.lte_mib
-                outcome = (f"LTE · PCI {decision.pci} · PBCH CRC passed · SFN {mib['system_frame_number']} · "
-                           f"MIB downlink bandwidth {mib['mib']['downlink_bandwidth_hz'] / 1e6:g} MHz")
-            elif decision.waveform == "lte":
-                outcome = f"LTE · PCI {decision.pci} · {decision.reason}"
-            elif decision.demodulation:
-                demod = decision.demodulation
-                outcome = (f"{decision.modulation.upper()} · {demod.symbol_rate_baud:g} Bd · "
-                           f"{demod.bit_count:,} recovered bits")
-                if demod.packets:
-                    outcome += f" · {len(demod.packets)} CRC-valid {demod.packets[0].protocol.upper()} packets"
-            elif decision.demodulation_route:
-                outcome = f"Modulation route · {decision.demodulation_route.upper()}"
-                if decision.confidence is not None:
-                    outcome += f" · score {decision.confidence:.0%}"
-            elif decision.modulation:
-                outcome = f"Modulation estimate · {decision.modulation.upper()}"
-                if decision.confidence is not None:
-                    outcome += f" · score {decision.confidence:.0%}"
-            else:
-                outcome = decision.reason or decision.status
-            self.result.setText(f"{prefix}\n{outcome}")
         self._update_controls()
 
     def _display(self, capture, history, *, reset, demo):
@@ -405,8 +476,7 @@ class WidebandPage(QWidget):
         left = (-rate / 2 - step / 2) / 1e6
         right = (rate / 2 - step / 2) / 1e6
         end_ms = float(history.row_times_ms[-1])
-        low, high = np.percentile(history.power_db, (10, 99.7))
-        self.image.setImage(history.power_db, autoLevels=False, levels=(low, max(high, low + 1)))
+        self.image.setImage(history.power_db, autoLevels=False, levels=data.waterfall_levels(history))
         self.image.setRect(QRectF(left, 0, right - left, end_ms))
         self.waterfall.setYRange(0, end_ms, padding=0)
         if reset:
@@ -414,9 +484,12 @@ class WidebandPage(QWidget):
             limit = self._selection_limit_mhz()
             self.marker.setBounds((-limit, limit))
             self.region.setBounds((-limit, limit))
-            center = -1.45 if demo else 0
-            half = min(.18, limit)
-            self.region.setRegion((center - half, center + half))
+            self._show_demo_channels(demo)
+            if demo:
+                self._select_demo_channel(data.DEMO_CHANNELS[0])
+            else:
+                half = min(.18, limit)
+                self.region.setRegion((-half, half))
             self.region.show()
             self.band_overlay.show()
             self.cursor.show()
@@ -563,7 +636,8 @@ class WidebandPage(QWidget):
 
     def _selection_limit_mhz(self):
         capture = self._capture
-        return min(capture.rf_bandwidth_hz or capture.rate_hz, capture.rate_hz - 80_000) / 2e6
+        guard = min(80_000, capture.rate_hz / 4)
+        return min(capture.rf_bandwidth_hz or capture.rate_hz, capture.rate_hz - guard) / 2e6
 
     def _describe_selection(self):
         if self._history is None:
@@ -590,13 +664,16 @@ class WidebandPage(QWidget):
             return
         details = f"{capture.name} · {capture.rate_hz / 1e6:g} MS/s"
         if capture.center_hz is not None:
-            details += (f" · {capture.center_hz / 1e6:g} MHz RF center · {capture.rf_bandwidth_hz / 1e6:g} MHz RF bandwidth"
+            details += f" · {capture.center_hz / 1e6:g} MHz RF center"
+        if capture.rf_bandwidth_hz is not None:
+            details += (f" · {capture.rf_bandwidth_hz / 1e6:g} MHz RF bandwidth"
                         f" · {'Frozen' if self._frozen else 'Live'}")
         self.status.setText(details + f" · starts at sample {capture.start_sample:,}")
 
     def shutdown(self):
         self._closed = True
         self._timer.stop()
+        self._record_timer.stop()
         if self._monitor is not None:
             self._monitor.stop()
         self._executor.shutdown(wait=False, cancel_futures=True)

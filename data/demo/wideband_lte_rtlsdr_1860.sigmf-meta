@@ -1,0 +1,17 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.5",
+    "core:sample_rate": 1920000,
+    "core:recorder": "SignalX",
+    "core:description": "RTL-SDR OTA LTE at 1860 MHz, central-band PBCH replay"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:global_index": 0,
+      "core:frequency": 1860000000
+    }
+  ],
+  "annotations": []
+}

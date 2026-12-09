@@ -66,9 +66,12 @@ class Classification:
     model_sha256: str | None = None
     lte_mib: dict | None = None
     demodulation: StandaloneDemodulation | None = None
+    evidence: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self):
         result = asdict(replace(self, demodulation=None))
+        if not self.evidence:
+            result.pop("evidence")
         if self.demodulation is not None:
             result["demodulation"] = self.demodulation.to_dict()
         return result
@@ -307,7 +310,7 @@ class WaveformClassifier:
                                 profile=profile)
 
     def classify_iq(self, iq, sample_rate, *, start_sample=0, capture_id="observation",
-                    profile="auto", noise_guard_hz=None, channelized=False):
+                    profile="auto", noise_guard_hz=None, channelized=False, include_evidence=False):
         iq = np.asarray(iq)
         if type(start_sample) is not int or start_sample < 0:
             raise ValueError("start_sample must be a nonnegative integer")
@@ -345,7 +348,8 @@ class WaveformClassifier:
         if self._artifact is None:
             return Classification(*position, "model_unavailable", reason="Load a standalone AMC checkpoint")
         if self.uses_ota_features:
-            return self._classify_ota(row, position, sample_rate=sample_rate, channelized=channelized)
+            return self._classify_ota(row, position, sample_rate=sample_rate, channelized=channelized,
+                                      include_evidence=include_evidence)
         if sample_rate != SAMPLE_RATE:
             from scipy.signal import resample_poly
 
@@ -361,13 +365,19 @@ class WaveformClassifier:
                 return Classification(*position, "unknown", reason="Energy outside the standalone observation band")
             common = gcd(SAMPLE_RATE, int(sample_rate))
             row = resample_poly(wide, SAMPLE_RATE // common, int(sample_rate) // common)[:WINDOW]
-        return self._classify_modulation(row, position, noise_guard_hz)
+        return self._classify_modulation(row, position, noise_guard_hz, include_evidence=include_evidence)
 
-    def _classify_ota(self, iq, position, *, sample_rate, channelized):
+    def _classify_ota(self, iq, position, *, sample_rate, channelized, include_evidence=False):
         fsk = self._fsk_estimate(iq)
         if fsk is not None:
             used, label, confidence = fsk
-            return self._ota_result((*position[:2], position[1] + used), label, confidence, True, iq, sample_rate)
+            result = self._ota_result((*position[:2], position[1] + used), label, confidence, True, iq, sample_rate)
+            if include_evidence:
+                inputs = "Two-tone spectral and frequency features" if label == "2fsk" else "Spectral, amplitude and phase features"
+                result = replace(result, evidence=(("Specialist input", inputs),
+                                                   ("Specialist candidate", f"{label.upper()} · {confidence:.1%}"),
+                                                   ("Specialist observation", f"{used:,} IQ samples")))
+            return result
         verifier = self._ota_raw_rate_verifiers.get(sample_rate) if not channelized and len(iq) < 1024 else None
         if verifier and len(iq) >= 128:
             _, used, scores = observation_scores({128: verifier}, iq)
@@ -387,6 +397,18 @@ class WaveformClassifier:
                                   reason="The short-frame neural estimator requires PyTorch")
         entry = models[size]
         label, confidence, accepted = self._ota_decision(entry, scores)
+        evidence = [] if include_evidence else None
+        if evidence is not None:
+            evidence.extend((
+                ("Model input", "Normalized I and Q samples" if entry.get("input") == "iq" else
+                 "Spectral, amplitude, phase and timing features"),
+                ("Frame size", f"{size:,} samples"),
+                ("Pooled observation", f"{used:,} IQ samples"),
+            ))
+            if label is not None:
+                evidence.append(("Initial candidate", f"{label.upper()} · {confidence:.1%}"))
+                if label in entry["thresholds"]:
+                    evidence.append(("Initial score threshold", f"{entry['thresholds'][label]:.1%}"))
         qpsk_floor = self._ota_qpsk_channel_harmonic if channelized else None
         if (self._ota_coherent is not None and len(iq) >= COHERENT_SAMPLES
                 and (not accepted or self._preferred_coherent_labels or self._ota_psk or self._ota_psk_symbol_gate
@@ -396,14 +418,25 @@ class WaveformClassifier:
             if np.any(long_iq != long_iq[0, 0]):
                 features = coherent_features(long_iq)
                 harmonic = self._psk_estimate(long_iq, features)
+                if evidence is not None:
+                    evidence.append(("Long-window check", f"Coherent spectral and phase structure over {used:,} samples"))
                 if harmonic is not None:
                     label, confidence, accepted = harmonic, None, True
+                    if evidence is not None:
+                        evidence.append(("PSK harmonic check", f"Supported {harmonic.upper()}"))
                 else:
-                    has_qpsk_line = qpsk_floor is None or qpsk_fourth_harmonic(features)[0] >= qpsk_floor
+                    has_qpsk_line = True
+                    if qpsk_floor is not None:
+                        fourth = qpsk_fourth_harmonic(features)[0]
+                        has_qpsk_line = fourth >= qpsk_floor
+                        if evidence is not None:
+                            evidence.append(("QPSK fourth-harmonic check", f"{fourth:.3g} · threshold {qpsk_floor:.3g}"))
                     if label == "qpsk" and not has_qpsk_line:
                         accepted = False
                     scores = self._ota_coherent["model"].predict_proba(features)[0]
                     coherent = self._ota_decision(self._ota_coherent, scores)
+                    if evidence is not None and coherent[0] is not None:
+                        evidence.append(("Coherent model candidate", f"{coherent[0].upper()} · {coherent[1]:.1%}"))
                     if coherent[0] == "qpsk" and not has_qpsk_line:
                         coherent = (*coherent[:2], False)
                     if not accepted or (coherent[2] and coherent[0] in self._preferred_coherent_labels):
@@ -426,6 +459,8 @@ class WaveformClassifier:
                 order = match_qam_order(qam_evidence(iq[:used], check_halves=True), self._ota_qam_confirmed)
             if order is not None:
                 label, confidence, accepted = order, None, True
+            if evidence is not None:
+                evidence.append(("Square-grid likelihood", f"Supported {order.upper()}" if order else "No order confirmed"))
         retry = self._ota_weak_qpsk
         if (retry is not None and not accepted and label is not None
                 and sample_rate == WEAK_OBSERVATION_RATE and len(iq) >= WEAK_OBSERVATION_SAMPLES):
@@ -437,8 +472,11 @@ class WaveformClassifier:
                 probability = float(retry["model"].predict_proba(features[None])[0, 1])
                 if probability >= retry["threshold"]:
                     label, confidence, accepted = "qpsk", probability, True
+                    if evidence is not None:
+                        evidence.append(("Weak QPSK verifier score", f"{probability:.1%}"))
         position = (*position[:2], position[1] + used)
-        return self._ota_result(position, label, confidence, accepted, iq, sample_rate)
+        result = self._ota_result(position, label, confidence, accepted, iq, sample_rate)
+        return replace(result, evidence=tuple(evidence)) if evidence is not None else result
 
     def _psk_estimate(self, iq, features):
         gate = self._ota_psk_symbol_gate
@@ -535,7 +573,7 @@ class WaveformClassifier:
             accepted = confidence - outside >= margin
         return label, confidence, accepted
 
-    def _classify_modulation(self, iq, position, noise_guard_hz=None):
+    def _classify_modulation(self, iq, position, noise_guard_hz=None, *, include_evidence=False):
         artifact = self._artifact
         try:
             features = extract(iq, timing=artifact["timing"], constellation=artifact.get("constellation", False),
@@ -561,6 +599,16 @@ class WaveformClassifier:
         label = str(artifact["model"].classes_[winner])
         confidence = float(scores[winner])
         common = dict(confidence=confidence, model_sha256=self._model_hash)
+        if include_evidence:
+            common["evidence"] = (
+                ("Model input", "Spectral, amplitude, phase and correlation features" +
+                 (", with timing features" if artifact["timing"] else "")),
+                ("Estimated in-band SNR", f"{features[0]:.1f} dB"),
+                ("Out-of-band excess power fraction", f"{features[1]:.1%}"),
+                ("Spectral peak fraction", f"{features[2]:.1%}"),
+                ("RMS-normalized median amplitude", f"{features[18]:.3g}"),
+                ("Candidate", label.upper()),
+            )
         cutoff = artifact["thresholds"].get(label)
         minimum_snr = artifact.get("minimum_inband_snr", {}).get(label, -np.inf)
         if cutoff is None or confidence < cutoff or features[0] < minimum_snr:

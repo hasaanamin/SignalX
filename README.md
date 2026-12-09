@@ -179,7 +179,9 @@ python -m signal_processing.ui.lte_app
 
 Open **Wideband** in `run_signalx_demo.bat`. The **Simultaneous-signal demo**
 shows BPSK, QPSK, and LTE together in a 5 MS/s capture. You can also open a
-`.cf32` or `.npy` recording or start a live Pluto receive session.
+SigMF, `.cf32`, or `.npy` recording or start a live Pluto receive session.
+**Record IQ** saves incoming Pluto samples or the displayed file or demo capture
+as SigMF. Keep the `.sigmf-meta` and `.sigmf-data` files together.
 
 Use **Selected row**, **Snapshot average**, or **Max hold** to choose the
 spectrum trace. **Peak search** places a marker on the strongest visible bin.
@@ -190,12 +192,28 @@ within that band, and **Export CSV** saves the trace and its sample coordinates.
 See [the spectrum analyzer architecture](SPECTRUM_ANALYZER_ARCHITECTURE.md) for
 the vendor comparison, measurement definitions, and live coverage limits.
 
-Click the waterfall to select a time and frequency. Drag the shaded band edges
-on the spectrum, then click **Analyze selected channel**. The receiver shifts
-and filters that band before resampling it. Select 220–500 kHz around a
-standalone signal for modulation classification, or 1.20–1.80 MHz around an LTE
-carrier center for synchronization and CRC-verified PBCH/MIB decoding. The live
-view freezes for selection while acquisition continues in the background.
+Click the waterfall to select a time and frequency, adjust the shaded band,
+then click **Analyze selected channel**. **Spectrum & LTE** opens on the isolated
+channel and tries LTE synchronization when the selection is wide enough. Its
+spectrum and waterfall retain the source frequency offsets, snapshot time, and
+displayed Wideband FFT values. Narrow selections can use a finer FFT when the
+Wideband bins are too coarse. The synthetic channel buttons set the appropriate
+selection width for BPSK, QPSK or LTE. For
+central-band PBCH/MIB decoding, select 1.20–1.80 MHz around the LTE carrier center.
+Move the **Inspect time** slider or click the waterfall to decode from a new
+time. If you already recovered data from the previous selection, the receiver
+refreshes it for the selected channel and time.
+When a cell is confirmed, **Open LTE Broadcast** shows the synchronization,
+PBCH CRC, MIB, and any verified SIB1 as JSON alongside the decoded summary.
+Select the full downlink bandwidth when you want to decode SIB1.
+**Find bursts in this signal** measures the selected band across the full
+snapshot so the timeline retains onsets before the clicked time. In **Find
+bursts**, select an event and click **Classify selected burst**. With no event
+selected, **Classify channel** uses the current Spectrum & LTE time and band.
+**Classification** shows the model inputs and receiver checks for that decision.
+**Open Demodulated Data** shows recovered bits, verified packet or LTE fields,
+or why recovery was unavailable. Live acquisition continues while the view is
+frozen for selection.
 
 The complex sample rate covers the full displayed span. The configured analog
 bandwidth and guard near the edges determine the usable span. The new wideband
@@ -204,23 +222,40 @@ depends on the Pluto connection and host. Use separate selections for signals
 with disjoint spectra. Overlapping spectra within one selected channel remain
 mixed in the isolated IQ.
 
+#### Demo files for manual selection
+
+Open the `.sigmf-meta` file and keep its matching `.sigmf-data` file beside it.
+SigMF supplies the sample rate automatically. Leave Wideband's recording start
+time at 0 seconds when opening these files.
+
+| File | Open in | What to inspect |
+| --- | --- | --- |
+| [wideband_bpsk_qpsk_lte](data/demo/wideband_bpsk_qpsk_lte.sigmf-meta) | Wideband | The built-in synthetic scene. At about 70 ms, select BPSK at −1.45 MHz, QPSK at −0.65 MHz, or LTE at +1.10 MHz. Use a 0.36 MHz selection for PSK or 1.30 MHz for LTE. |
+| [wideband_lte_rtlsdr_1860](data/demo/wideband_lte_rtlsdr_1860.sigmf-meta) | Wideband | Over-the-air LTE centered at 1860 MHz. Select −0.72 to +0.72 MHz to inspect the verified MIB. |
+| `wideband_lte_band28_full.sigmf-meta` (local demo) | Wideband | Over-the-air Band 28. Select −5.2 to +5.2 MHz to inspect the MIB and CRC-verified SIB1 with PLMN 621-30. [Original recording and results](https://github.com/Oluwanifemilua/4G-LTE-Cell-Search-MIB-and-SIB1-recovery#capture). |
+| [pulse_chirps](data/demo/pulse_chirps.sigmf-meta) | Deep Analysis | 12 ascending chirps at about 200 Hz. This is the same file the pulse demo button opens. |
+| [pulse_tone_1khz](data/demo/pulse_tone_1khz.sigmf-meta) | Deep Analysis | 12 fixed-frequency pulses at +140 kHz, repeating at about 1 kHz. |
+| [pulse_staggered_chirps](data/demo/pulse_staggered_chirps.sigmf-meta) | Deep Analysis | 14 descending chirps with alternating 2 ms and 3 ms pulse intervals. |
+
+For the pulse files, use **Select visible area** and **Send selection to Pulse
+Analysis** to inspect the entire train.
+
 #### Pulse Analysis and Deep Analysis
 
-Run `run_signalx_demo.bat` and open **Pulse Analysis**. Select **Pulse demo**, a
-Wideband snapshot, or an IQ file. Choose a detected pulse in the table to see
-its power, frequency, phase, and spectrum. Turn off **Auto threshold** to set a
-detection level and use **Detect pulses** to re-run the measurement.
+Use **Select recording** in **Deep Analysis** to load SigMF, raw `.cf32`, or
+complex `.npy` IQ. Supply the original sample rate for raw files. You can also
+open a recording directly after saving it in Wideband.
 
-Open **Deep Analysis** and select **Connect Pluto** to record incoming IQ. Choose
-a duration, select **Record IQ**, and save the SigMF recording. You can also
-select **Pulsed demo stream** as a recording source without an SDR. Keep the
-`.sigmf-meta` and `.sigmf-data` files together. **Open IQ** also accepts raw
-`.cf32` and complex `.npy` files with a supplied sample rate.
+**Open pulse demo recording** opens `data/demo/pulse_chirps.sigmf-meta`, a
+60 ms synthetic recording with 12 chirp pulses. Use **Select visible area** and
+**Send selection to Pulse Analysis** to inspect all 12 pulses at about 200 Hz.
 
-Scroll to zoom the waterfall and drag to pan. The display recalculates spectra
-from the original IQ as the view changes. Move or resize the highlighted
-rectangle to update the selected spectrum, power trace, and IQ scatter. Use
-**Send selection to Pulse Analysis** to measure pulses in that slice.
+Click a point on the waterfall to center the selection there. Scroll to zoom,
+drag to pan, or move and resize the highlighted rectangle for finer control.
+**Send selection to Pulse Analysis** measures pulses in that time and frequency
+slice. Choose a detected pulse to see its power, frequency, phase and spectrum.
+Change the threshold or minimum width and use **Detect pulses** to measure the
+same selection again.
 See [the analysis architecture](SIGNAL_ANALYSIS_ARCHITECTURE.md) for the vendor
 references, measurement definitions, and recording format.
 

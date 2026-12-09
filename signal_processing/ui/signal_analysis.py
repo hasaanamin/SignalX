@@ -17,6 +17,7 @@ from signal_processing.ui.wideband_data import Capture
 
 MAX_ANALYSIS_SAMPLES = 2_000_000
 DEMO_RATE_HZ = 1_000_000
+PULSE_DEMO_RECORDING = Path(__file__).resolve().parents[2] / "data/demo/pulse_chirps.sigmf-meta"
 MIN_FFT = 32
 MAX_FFT = 8192
 

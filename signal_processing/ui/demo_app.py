@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter
 
@@ -19,13 +21,13 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSlider,
+    QSplitter,
     QStyleFactory,
     QTableWidget,
     QTableWidgetItem,
@@ -35,12 +37,17 @@ from PyQt6.QtWidgets import (
 )
 from scipy.signal import welch
 
+from signal_processing.classification.fsk_demod import recover_fsk
+from signal_processing.classification.receiver import Classification
+from signal_processing.classification.standalone_demod import recover_linear
 from signal_processing.classification.waveform_features import (
     SymbolPreview,
     frequency_preview,
     symbol_preview,
 )
+from signal_processing.lte.sib import PLMN_OPERATORS
 from signal_processing.ui import demo_data as data
+from signal_processing.ui import wideband_data
 from signal_processing.ui.analysis_pages import DeepAnalysisPage, PulseAnalysisPage
 from signal_processing.ui.wideband_page import WidebandPage
 
@@ -50,7 +57,7 @@ GOLD = "#f7c674"
 LILAC = "#aeb4fa"
 GREEN = "#80dfae"
 ROUTE_NAMES = {value: title for title, value in data.MODULATIONS}
-ROUTE_NAMES.update({"noise": "Noise", "16qam": "16-QAM", "64qam": "64-QAM"})
+ROUTE_NAMES.update({"noise": "Noise", "16qam": "16-QAM", "64qam": "64-QAM", "lte": "LTE"})
 
 STYLE = """
 QWidget { background: #0b141e; color: #e9f0f7; font: 14px "Segoe UI"; }
@@ -88,6 +95,7 @@ QTabBar::tab:selected { color: #71e5e4; border-bottom: 3px solid #58dddc; font-w
 QTabBar::tab:hover { color: #e9f0f7; }
 QPlainTextEdit { background: #0d1925; border: 1px solid #26384a; border-radius: 5px;
                  color: #c9d9e8; font: 12px "Consolas"; padding: 7px; }
+QPlainTextEdit#protocolJson { background: #0a121c; color: #84e1ed; padding: 10px; }
 QTableWidget { background: #101e2c; alternate-background-color: #132335;
                border: 0; gridline-color: #26384a; selection-background-color: #285064; }
 QTableWidget::item:selected { background: #285064; color: #f0fafa; }
@@ -146,25 +154,190 @@ def setup_plot(plot, x, y, *, aspect=False):
     plot.enableAutoRange()
 
 
+class LTEBroadcastPage(QWidget):
+    """Expose the receiver's protocol checks and verified LTE broadcast fields."""
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 12, 0, 0)
+        metrics = QHBoxLayout()
+        self.values = []
+        for title in ("Cell ID (PCI)", "Frame (SFN)", "Downlink BW", "TX ports", "Frequency offset",
+                      "Network (PLMN)", "Sync state", "PBCH CRC"):
+            card, contents = panel("metric")
+            contents.setContentsMargins(10, 8, 10, 8)
+            contents.addWidget(label(title, "caption", wrap=True))
+            value = label("—", "value", wrap=True)
+            contents.addWidget(value)
+            self.values.append(value)
+            metrics.addWidget(card, 1)
+        layout.addLayout(metrics)
+
+        header, header_layout = panel()
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(label("Decoded protocol telemetry & SIB1", "eyebrow"), 1)
+        self.copy_json = QPushButton("Copy JSON")
+        self.export_json = QPushButton("Export JSON…")
+        self.copy_json.clicked.connect(lambda: QApplication.clipboard().setText(self.payload.toPlainText()))
+        self.export_json.clicked.connect(self._export)
+        toolbar.addWidget(self.copy_json)
+        toolbar.addWidget(self.export_json)
+        header_layout.addLayout(toolbar)
+        self.summary = label("", "finding", wrap=True)
+        self.context = label("", "caption", wrap=True)
+        header_layout.addWidget(self.summary)
+        header_layout.addWidget(self.context)
+        layout.addWidget(header)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 5, 0)
+        left_layout.addWidget(label("Formatted JSON payload", "stage"))
+        self.payload = QPlainTextEdit()
+        self.payload.setObjectName("protocolJson")
+        self.payload.setAccessibleName("Decoded LTE protocol JSON")
+        self.payload.setReadOnly(True)
+        left_layout.addWidget(self.payload, 1)
+        split.addWidget(left)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(5, 0, 0, 0)
+        right_layout.addWidget(label("Decoded protocol summary", "stage"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        cards = QWidget()
+        card_layout = QVBoxLayout(cards)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards = []
+        for title in ("Mobile network · SIB1", "Cell & node identity", "Master Information Block · PBCH",
+                      "CRC & control channels"):
+            card, contents = panel()
+            contents.addWidget(label(title, "eyebrow", wrap=True))
+            details = label("—", wrap=True)
+            details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            contents.addWidget(details)
+            self.cards.append(details)
+            card_layout.addWidget(card)
+        card_layout.addStretch()
+        scroll.setWidget(cards)
+        right_layout.addWidget(scroll, 1)
+        split.addWidget(right)
+        split.setSizes([550, 450])
+        layout.addWidget(split, 1)
+        self.display(None)
+
+    def _export(self):
+        filename, _ = QFileDialog.getSaveFileName(self, "Export LTE Broadcast JSON",
+                                                  "lte_broadcast.json", "JSON files (*.json)")
+        if filename:
+            try:
+                Path(filename).write_text(self.payload.toPlainText() + "\n", encoding="utf-8")
+            except OSError as error:
+                self.context.setText(f"Could not export JSON. {error}")
+
+    @staticmethod
+    def has_cell(result):
+        decision = result.decision if result is not None else None
+        return decision is not None and decision.waveform == "lte" and decision.pci is not None
+
+    def display(self, result, *, time_ms=None, message="Analyze an LTE channel from Spectrum & LTE."):
+        self.context.clear()
+        self.copy_json.setEnabled(self.has_cell(result))
+        self.export_json.setEnabled(self.copy_json.isEnabled())
+        if not self.has_cell(result):
+            self.summary.setText(message)
+            self.payload.clear()
+            for field in (*self.values, *self.cards):
+                field.setText("—")
+            return
+
+        decision = result.decision
+        pci = decision.pci
+        nid1, nid2 = divmod(pci, 3)
+        mib = decision.lte_mib
+        mib = mib if mib and mib["crc_valid"] else None
+        records = [asdict(item) for item in result.ota_sib1 if item.crc_valid]
+        sib = records[0] if records else None
+        crc = "Passed" if mib else "Unverified"
+        self.summary.setText(f"LTE cell {pci} · PBCH CRC-16 {crc.lower()}")
+        center = f" · {result.center_mhz:g} MHz RF center" if result.center_mhz is not None else ""
+        time = f" · Selected {time_ms:.1f} ms into snapshot" if time_ms is not None else ""
+        self.context.setText(f"{result.source_name} · {result.rate / 1e6:g} MS/s{center}{time}")
+
+        cell = {"pci": pci, "nid1": nid1, "nid2": nid2}
+        network = None
+        if sib:
+            eci, tac = sib["cell_identity"], sib["tracking_area_code"]
+            cell.update(eci=eci, enodeb_id=eci >> 8, sector_id=eci & 255, tac=tac)
+            network = {key: sib[key] for key in ("plmn_ids", "frequency_band")}
+            network["operators"] = {plmn: PLMN_OPERATORS[plmn]
+                                    for plmn in sib["plmn_ids"] if plmn in PLMN_OPERATORS}
+        sfn = bandwidth = ports = offset = "—"
+        mib_details = decision.reason or "Waiting for a CRC-verified PBCH."
+        mib_payload = None
+        pbch = {"crc16_valid": None}
+        if mib:
+            fields = mib["mib"]
+            sfn, ports = str(mib["system_frame_number"]), str(mib["antenna_ports"])
+            bandwidth = f"{fields['downlink_bandwidth_hz'] / 1e6:g} MHz"
+            offset = f"{mib['frequency_offset_hz'] / 1000:+.2f} kHz"
+            bits = "".join(map(str, fields["payload_bits"]))
+            mib_payload = {**fields, "payload_bits": bits, "system_frame_number": mib["system_frame_number"]}
+            pbch = {"crc16_valid": True, **{key: mib[key] for key in (
+                "antenna_ports", "frame_quarter", "combined_frames", "input_frame_start", "frequency_offset_hz",
+            )}}
+            mib_details = (f"{bandwidth} · {fields['downlink_resource_blocks']} RBs · SFN {sfn} · {ports} TX ports\n"
+                           f"PHICH {fields['phich_duration']} / {fields['phich_resource']}\n"
+                           f"24 payload bits  {bits}")
+        self.payload.setPlainText(json.dumps({
+            "source": result.source_name,
+            "selected_time_ms": round(time_ms, 6) if time_ms is not None else None,
+            "channel_sample_rate_hz": result.rate,
+            "rf_center_mhz": result.center_mhz,
+            "cell_identity": cell,
+            "pbch": pbch,
+            "master_information_block": mib_payload,
+            "network_operator": network,
+            "sib1_status": result.sib1_status,
+            "sib1_messages": records,
+        }, indent=2))
+
+        plmn = ", ".join(sib["plmn_ids"]) if sib else "—"
+        for value, text in zip(self.values, (str(pci), sfn, bandwidth, ports, offset, plmn, "Locked", crc)):
+            value.setText(text)
+        network_text = f"PLMN {plmn} · Band {sib['frequency_band']}" if sib else result.sib1_status
+        if network and network["operators"]:
+            network_text = ", ".join(dict.fromkeys(network["operators"].values())) + "\n" + network_text
+        cell_text = f"Physical cell ID {pci} · SSS group {nid1} · PSS root {nid2}"
+        control = f"PBCH CRC-16 {crc.lower()}"
+        if sib:
+            cell_text += (f"\nECI 0x{eci:07X} · eNodeB {cell['enodeb_id']} · Sector {cell['sector_id']}"
+                          f" · TAC 0x{tac:04X}")
+            control += (f" · {len(records)} SIB1 messages passed CRC-24A\n"
+                        f"CFI {sib['cfi']} · PDSCH RB {sib['start_rb']} + {sib['num_rbs']} · RV {sib['rv']}")
+        for card, text in zip(self.cards, (network_text, cell_text, mib_details, control)):
+            card.setText(text)
+
+
 class ScenarioPage(QWidget):
     """Common controls, plot, and readout for a runnable scenario."""
 
-    def __init__(self, choices, action, stages, plot_views, detail_title):
+    def __init__(self, action, stages, plot_views, detail_title):
         super().__init__()
         self.result = None
         self.pending = False
-        self.file_button = None
+        self.input = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
         layout.setSpacing(11)
 
         self.controls = QHBoxLayout()
-        self.source = QComboBox()
-        self.source.setAccessibleName("Input source")
-        self.source.setMinimumContentsLength(24)
-        self.source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        for name, value in choices:
-            self.source.addItem(name, value)
+        self.source = label("Awaiting selection", "caption")
         self.run = QPushButton(action)
         self.run.setObjectName("run")
         self.status = label("Ready", "caption")
@@ -266,6 +439,11 @@ class SignalXDemo(QMainWindow):
         self.analysis_finished.connect(self._receive)
         self.closing = False
         self.studio = None
+        self.channel_analyzer = wideband_data.ChannelAnalyzer()
+        self._timeline_selection = None
+        self._refresh_modulation = False
+        self._timeline_timer = QTimer(self, singleShot=True, interval=220)
+        self._timeline_timer.timeout.connect(self._apply_timeline_selection)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -286,50 +464,79 @@ class SignalXDemo(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.lte = ScenarioPage(
-            (("LTE recording · 1860 MHz", "ota"), ("Synthetic SIB1 test", "sib1")),
-            "Analyze LTE",
-            ("IQ / resampling", "PSS / SSS", "PBCH / CRS", "Viterbi / CRC-16", "Synthetic SIB1 / Turbo"),
+            "Analyze channel",
+            ("Selected IQ", "PSS / SSS", "PBCH / CRS", "Viterbi / CRC-16"),
             ("Spectrum & waterfall", "Sync correlation (PSS)", "PBCH constellation"), "LTE results",
         )
         self._add_waterfall()
-        self._add_file_picker(self.lte, data.LTE_FILE_RATES)
+        self.lte_broadcast = LTEBroadcastPage()
+        self.open_lte_broadcast = QPushButton("Open LTE Broadcast")
+        self.lte.controls.addWidget(self.open_lte_broadcast)
+        self.find_bursts = QPushButton("Find bursts in this signal")
+        self.lte.controls.addWidget(self.find_bursts)
         self.detector = ScenarioPage(
-            data.DETECTOR_RECORDS, "Detect bursts",
+            "Detect bursts",
             ("Buffer IQ", "Track noise", "Detect energy", "Segment bursts", "Extract features"),
             ("Burst timeline",), "Burst results",
         )
         self._add_burst_list()
+        self.classify = QPushButton("Classify channel")
+        self.detector.controls.addWidget(self.classify)
         self.modulation = ScenarioPage(
-            data.MODULATIONS, "Identify signal",
-            ("8.192 ms IQ window", "Spectral / phase features", "Score classes", "Apply routing gate"),
+            "Classify signal",
+            ("Selected IQ", "Model input or LTE evidence", "Check receiver route"),
             ("Spectrum", "Raw IQ samples", "Recovered symbols"), "Modulation results",
         )
         self.modulation.view.setMinimumWidth(210)
         self.modulation.plot.getAxis("left").enableAutoSIPrefix(False)
-        self._add_file_picker(self.modulation, data.MODULATION_RATES)
+        self.modulation_evidence = label("", "caption", wrap=True)
+        self.modulation_evidence.setTextFormat(Qt.TextFormat.PlainText)
+        self.modulation.findings_layout.insertWidget(self.modulation.findings_layout.count() - 1,
+                                                     self.modulation_evidence)
+        self.open_demodulation = QPushButton("Open Demodulated Data")
+        self.modulation.controls.addWidget(self.open_demodulation)
         self.pages = {
             self.lte: (self._lte_task, self._render_lte, self._lte_metrics),
-            self.detector: (data.detector_example, self._render_detector, self._detector_metrics),
+            self.detector: (self._detect_selection, self._render_detector, self._detector_metrics),
             self.modulation: (self._modulation_task, self._render_modulation, self._modulation_metrics),
         }
-        for page, name in ((self.lte, "Spectrum && LTE"), (self.detector, "Find bursts"),
-                           (self.modulation, "Identify modulation")):
+        for page, name in ((self.lte, "Spectrum && LTE"), (self.lte_broadcast, "LTE Broadcast"),
+                           (self.detector, "Find bursts"),
+                           (self.modulation, "Classification")):
             self.tabs.addTab(page, name)
+        self.demodulation = QWidget()
+        demod_layout = QVBoxLayout(self.demodulation)
+        self.demodulation_summary = label("Classify a selected signal to inspect its recovered data.", "finding", wrap=True)
+        demod_layout.addWidget(self.demodulation_summary)
+        self.demodulation_data = QPlainTextEdit()
+        self.demodulation_data.setReadOnly(True)
+        self.demodulation_data.setAccessibleName("Recovered bits and decoded packets")
+        self.demodulation_data.setPlaceholderText("Classify a burst or channel from Find bursts to see its recovered data here.")
+        demod_layout.addWidget(self.demodulation_data, 1)
+        self.tabs.addTab(self.demodulation, "Demodulated Data")
+        for page in self.pages:
             page.run.clicked.connect(lambda checked=False, p=page: self.run_example(p))
-            page.source.currentIndexChanged.connect(lambda _, p=page: self.reset_page(p))
             page.view.currentIndexChanged.connect(lambda _, p=page: self.render_page(p))
             self.reset_page(page)
         self.detector.detail_select.currentIndexChanged.connect(self._render_capture)
+        self.detector.detail_select.currentIndexChanged.connect(self._update_classify_label)
+        self.detector.detail_select.currentIndexChanged.connect(self._refresh_burst_classification)
         self.wideband = WidebandPage(plot_widget)
         self.tabs.insertTab(0, self.wideband, "Wideband")
-        self.pulse_analysis = PulseAnalysisPage(plot_widget, self.wideband)
-        self.deep_analysis = DeepAnalysisPage(plot_widget, self.wideband)
-        self.tabs.insertTab(1, self.pulse_analysis, "Pulse Analysis")
-        self.tabs.insertTab(2, self.deep_analysis, "Deep Analysis")
+        self.wideband.channel_selected.connect(self._select_channel)
+        self.wideband.recording_opened.connect(self._open_recording)
+        self.pulse_analysis = PulseAnalysisPage(plot_widget)
+        self.deep_analysis = DeepAnalysisPage(plot_widget)
+        self.tabs.addTab(self.deep_analysis, "Deep Analysis")
+        self.tabs.addTab(self.pulse_analysis, "Pulse Analysis")
         self.deep_analysis.selectionReady.connect(self._inspect_selection_pulses)
-        self.tabs.setCurrentWidget(self.lte)
+        self.classify.clicked.connect(self._classify_burst_or_channel)
+        self.find_bursts.clicked.connect(self._open_burst_analysis)
+        self.open_lte_broadcast.clicked.connect(lambda: self.tabs.setCurrentWidget(self.lte_broadcast))
+        self.open_demodulation.clicked.connect(self._show_demodulation)
+        self.tabs.setCurrentWidget(self.wideband)
         self.tabs.addTab(self._qualification_page(), "Validation")
-        self.tabs.currentChanged.connect(self._open_tab)
+        self._update_analysis_controls()
         layout.addWidget(self.tabs, 1)
 
         footer = QHBoxLayout()
@@ -342,7 +549,6 @@ class SignalXDemo(QMainWindow):
         bench.clicked.connect(self._open_testbench)
         footer.addWidget(bench)
         layout.addLayout(footer)
-        QTimer.singleShot(0, lambda: self.run_example(self.lte))
 
     def _add_waterfall(self):
         page = self.lte
@@ -372,13 +578,14 @@ class SignalXDemo(QMainWindow):
         self.time_slider = QSlider(Qt.Orientation.Horizontal)
         self.time_slider.setAccessibleName("Time in recording")
         self.time_slider.setEnabled(False)
-        self.time_slider.valueChanged.connect(self._update_time_slice)
+        self.time_slider.valueChanged.connect(self._select_timeline_row)
         time_bar.addWidget(self.time_slider, 1)
         self.time_label = label("—", "mono")
         self.time_label.setMinimumWidth(85)
         time_bar.addWidget(self.time_label)
         page.chart_layout.insertWidget(3, self.time_bar)
         self.spectrum_curve = None
+        self.spectrum_history = None
 
     def _add_burst_list(self):
         table = QTableWidget(0, 3)
@@ -409,50 +616,88 @@ class SignalXDemo(QMainWindow):
         else:
             self.showFullScreen()
 
-    def _open_tab(self):
-        page = self.tabs.currentWidget()
-        if page in self.pages and page.result is None and not page.pending:
-            self.run_example(page)
+    def _update_analysis_controls(self):
+        busy = self._timeline_selection is not None or any(page.pending for page in self.pages)
+        self.wideband.set_analysis_pending(busy)
+        for page in self.pages:
+            page.run.setEnabled(page.input is not None and not busy)
+        ready = self.lte.result is not None and not busy
+        self.open_lte_broadcast.setEnabled(ready and self.lte_broadcast.has_cell(self.lte.result))
+        self.classify.setEnabled(self.detector.result is not None and not busy)
+        self.burst_list.setEnabled(not busy)
+        self.detector.detail_select.setEnabled(not busy)
+        self.lte.view.setEnabled(not busy)
+        self._update_classify_label()
+        self.find_bursts.setEnabled(ready)
+        self.open_demodulation.setEnabled(self.modulation.result is not None and not busy)
+
+    def _select_channel(self, selection):
+        if self.closing or any(page.pending for page in self.pages):
+            return
+        self._set_lte_input(selection)
+        self.tabs.setCurrentWidget(self.lte)
+        self.run_example(self.lte)
+
+    def _set_lte_input(self, selection):
+        self.lte.input = selection
+        source = f"{selection.source.name} · {selection.time_ms:.1f} ms into snapshot"
+        self.lte.source.setText(source)
+        self.lte.source.setToolTip(f"{selection.lower_hz / 1e3:+.1f} to {selection.upper_hz / 1e3:+.1f} kHz offset")
+
+    def _open_burst_analysis(self):
+        if self.lte.result is None:
+            return
+        self.detector.input = self.lte.input
+        self.detector.source.setText(f"{self.lte.input.source.name} · selected band across the snapshot")
+        self.tabs.setCurrentWidget(self.detector)
+        self._update_analysis_controls()
+        if self.detector.result is None:
+            self.run_example(self.detector)
+
+    def _update_classify_label(self):
+        selected = self.detector.result is not None and self.detector.detail_select.currentIndex() > 0
+        self.classify.setText("Classify selected burst" if selected else "Classify channel")
+
+    def _refresh_burst_classification(self):
+        if self.tabs.currentWidget() is self.detector and self.modulation.input is not None:
+            self._classify_burst_or_channel(navigate=False)
+
+    def _classify_burst_or_channel(self, *, navigate=True):
+        detection = self.detector.result
+        if detection is None or any(page.pending for page in self.pages) or self._timeline_selection is not None:
+            return
+        selection = self.detector.input
+        spectrum = self.lte.result
+        source_label = self.lte.source.text()
+        index = self.detector.detail_select.currentIndex() - 1
+        if 0 <= index < len(detection.captures):
+            event = detection.captures[index].event
+            ms = 1000 / detection.source.rate_hz
+            start_ms = detection.snapshot_offset_ms + event.detected_start_sample * ms
+            end_ms = detection.snapshot_offset_ms + event.detected_end_sample * ms
+            original = selection.source
+            first = max(0, round(start_ms * original.rate_hz / 1000))
+            end = round(end_ms * original.rate_hz / 1000)
+            burst = replace(original, iq=original.iq[first:end], start_sample=original.start_sample + first)
+            selection = wideband_data.ChannelSelection(burst, 0.0, selection.lower_hz, selection.upper_hz)
+            spectrum = None
+            source_label = f"{original.name} · Burst {index + 1} · {start_ms:.1f}–{end_ms:.1f} ms"
+        self._start_classification(selection, spectrum, source_label, navigate=navigate)
+
+    def _start_classification(self, selection, spectrum, source_label, *, navigate):
+        self.modulation.input = (selection, spectrum)
+        self.modulation.source.setText(source_label)
+        if navigate:
+            self.tabs.setCurrentWidget(self.modulation)
+        self.run_example(self.modulation)
+
+    def _open_recording(self, path):
+        self.tabs.setCurrentWidget(self.deep_analysis)
+        self.deep_analysis.open_saved_recording(path)
 
     def _inspect_selection_pulses(self, capture):
         self.tabs.setCurrentWidget(self.pulse_analysis)
         self.pulse_analysis.show_capture(capture)
-
-    def _add_file_picker(self, page, rates):
-        page.file_index = page.source.count()
-        page.file_button = QPushButton("Open IQ file…")
-        page.file_button.setToolTip("Open a recording containing complex samples in .cf32 or .npy format")
-        page.file_button.clicked.connect(lambda: self._open_iq_file(page, rates))
-        page.controls.insertWidget(2, page.file_button)
-
-    def _open_iq_file(self, page, rates):
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "Open an IQ recording", str(data.LTE_FILE.parent),
-            "Complex IQ recordings (*.cf32 *.npy)",
-        )
-        if not filename:
-            return
-        options = {f"{rate / 1e6:g} MS/s": rate for rate in rates}
-        preview = ("LTE analyzes up to the first second of the recording."
-                   if page is self.lte else "Modulation analysis uses the first 8.192 ms of IQ.")
-        selection, accepted = QInputDialog.getItem(
-            self, "Recording sample rate", f"Choose the sample rate used to record this file.\n{preview}",
-            list(options), editable=False,
-        )
-        if accepted:
-            self._analyze_iq_file(page, Path(filename), options[selection])
-
-    def _analyze_iq_file(self, page, path, rate):
-        index = page.file_index
-        page.source.blockSignals(True)
-        if page.source.count() > index:
-            page.source.removeItem(index)
-        page.source.addItem(path.name, (path, rate))
-        page.source.setItemData(index, str(path), Qt.ItemDataRole.ToolTipRole)
-        page.source.setCurrentIndex(index)
-        page.source.blockSignals(False)
-        page.view.setCurrentIndex(0)
-        self.run_example(page)
 
     def _open_studio(self):
         from signal_processing.ui.lte_app import LTEStudioApp
@@ -557,11 +802,20 @@ class SignalXDemo(QMainWindow):
     def reset_page(self, page):
         page.result = None
         page.status.setText("Ready")
-        page.summary.setText("Ready to analyze the selected input")
+        if page.input is not None:
+            page.summary.setText("Ready to analyze the selected signal")
+        elif page is self.lte:
+            page.summary.setText("Select a signal in Wideband and choose Analyze selected channel.")
+        elif page is self.modulation:
+            page.summary.setText("Choose a burst or channel to classify from Find bursts.")
+        else:
+            page.summary.setText("Open a selected signal from Spectrum & LTE to use this tab.")
         page.context.clear()
         page.detail.clear()
         page.detail_select.hide()
         page.set_metrics(self.pages[page][2](None))
+        if page is self.lte:
+            self.lte_broadcast.display(None)
         if page is self.detector:
             self.burst_list.setRowCount(0)
             self.burst_list.hide()
@@ -569,39 +823,93 @@ class SignalXDemo(QMainWindow):
         self.render_page(page)
 
     @staticmethod
-    def _lte_task(source):
-        if source == "ota":
-            return data.lte_example(center_mhz=1860)
-        if source == "sib1":
-            return data.sib1_example()
-        return data.lte_example(*source)
+    def _lte_task(selection):
+        capture = wideband_data.inspect_selection(selection)
+        width = selection.upper_hz - selection.lower_hz
+        return data.spectrum_selection(capture, try_lte=width >= wideband_data.LTE_WIDTH[0],
+                                       history=data.aligned_spectrum(selection), bandwidth_hz=width)
 
     @staticmethod
-    def _modulation_task(source):
-        if isinstance(source, str):
-            result = data.modulation_example(source)
+    def _detect_selection(selection):
+        # Keep the same frequency selection and retain the onset even when
+        # the operator clicked in the middle of an already active signal.
+        capture = wideband_data.inspect_selection(replace(selection, time_ms=0.0))
+        offset = 1000 * (capture.start_sample / capture.rate_hz -
+                         selection.source.start_sample / selection.source.rate_hz)
+        return replace(data.detect_channel(capture), snapshot_offset_ms=offset)
+
+    def _modulation_task(self, source):
+        selection, spectrum = source
+        if spectrum is None:
+            spectrum = self._lte_task(selection)
+        capture = spectrum.capture
+        if spectrum.decision and spectrum.decision.waveform == "lte":
+            iq, rate = capture.iq, capture.rate_hz
+            decision = replace(spectrum.decision, evidence=(
+                ("Receiver input", "LTE synchronization sequences PSS and SSS"),
+                ("Physical cell ID", str(spectrum.decision.pci)),
+                ("Broadcast CRC", "Passed" if spectrum.decision.lte_mib else "No verified MIB"),
+            ))
         else:
-            result = data.classify_recording(*source)
-        row, iq, decision = result
+            try:
+                if selection.is_lte_width:
+                    # This LTE-sized selection has already been tested for LTE.
+                    # A narrower selection may isolate a supported standalone waveform.
+                    decision = spectrum.decision or Classification(capture.name, 0, len(capture.iq),
+                                                                     "insufficient_data",
+                                                                     reason="Select an earlier point with enough contiguous IQ.")
+                    return self._modulation_result(spectrum, capture.iq, capture.rate_hz, decision)
+                output = self.channel_analyzer.analyze(selection.source, selection.time_ms, selection.lower_hz,
+                                                       selection.upper_hz, include_evidence=True)
+                iq, rate, decision = output.iq, output.rate_hz, output.decision
+            except ValueError as error:
+                iq, rate = capture.iq, capture.rate_hz
+                decision = Classification(capture.name, 0, len(iq), "unavailable", reason=str(error))
+        return self._modulation_result(spectrum, iq, rate, decision)
+
+    @staticmethod
+    def _modulation_result(spectrum, iq, rate, decision):
+        row = dict(name=spectrum.source_name, rate=rate, ota_sib1=spectrum.ota_sib1)
         route = decision.demodulation_route
         demod = decision.demodulation
+        if decision.waveform == "single_carrier" and demod is None:
+            if route in ("2fsk", "gmsk"):
+                recovered = recover_fsk(iq, rate, route)
+                if recovered is not None and recovered[0] == route:
+                    demod = recovered[1]
+            elif route:
+                demod = recover_linear(iq, rate, route)
+            if demod is not None:
+                decision = replace(decision, demodulation=demod)
         if route in ("2fsk", "gmsk"):
-            row["frequency_preview"] = frequency_preview(iq, row["rate"])
+            row["frequency_preview"] = frequency_preview(iq, rate)
         elif demod is not None and demod.symbols is not None:
             row["symbol_preview"] = SymbolPreview(demod.symbols, demod.carrier_offset_hz, demod.symbol_rate_baud)
-        elif route:
-            row["symbol_preview"] = symbol_preview(iq, row["rate"], route)
-        return result
+        elif route and route != "lte":
+            row["symbol_preview"] = symbol_preview(iq, rate, route)
+        return row, iq, decision
 
-    def run_example(self, page):
-        if self.closing or page.pending:
+    def run_example(self, page, *, refresh_time=False):
+        if self.closing or page.input is None or any(other.pending for other in self.pages):
             return
-        self.reset_page(page)
+        if not refresh_time and page in (self.lte, self.detector):
+            if page is self.lte:
+                self._refresh_modulation = False
+            children = (self.modulation, self.detector) if page is self.lte else (self.modulation,)
+            for downstream in children:
+                downstream.input = None
+                downstream.source.setText("Awaiting selection")
+                self.reset_page(downstream)
+        if page is self.modulation:
+            self.demodulation_summary.setText("Waiting for classification and receiver recovery…")
+            self.demodulation_data.clear()
+        else:
+            self.demodulation_summary.setText("Classify a burst or channel to inspect its recovered data.")
+            self.demodulation_data.clear()
+        if not refresh_time:
+            self.reset_page(page)
         page.pending = True
-        page.run.setEnabled(False)
-        page.source.setEnabled(False)
-        if page.file_button is not None:
-            page.file_button.setEnabled(False)
+        self._update_analysis_controls()
         page.status.setText("Analyzing…")
         page.summary.setText("Analysis in progress")
         task = self.pages[page][0]
@@ -618,7 +926,7 @@ class SignalXDemo(QMainWindow):
             else:
                 self.analysis_finished.emit(page, result, None, elapsed)
 
-        future = self.executor.submit(run, page.source.currentData())
+        future = self.executor.submit(run, page.input)
         future.add_done_callback(finished)
 
     def _receive(self, page, result, error, elapsed):
@@ -627,51 +935,72 @@ class SignalXDemo(QMainWindow):
             if not any(other.pending for other in self.pages):
                 self.close()
             return
-        page.run.setEnabled(True)
-        page.source.setEnabled(True)
-        if page.file_button is not None:
-            page.file_button.setEnabled(True)
+        if self._timeline_selection is not None and page is not self.detector:
+            # The worker completed an older time selection while the cursor moved.
+            if not self._timeline_timer.isActive():
+                self._apply_timeline_selection()
+            return
         if error:
-            self.reset_page(page)
+            if page is not self.lte or self.spectrum_history is None:
+                self.reset_page(page)
+            else:
+                self.lte_broadcast.display(None, message="Analysis failed for the selected time.")
             page.status.setText("Analysis failed")
             page.summary.setText("Could not analyze this input")
             page.context.setText(error)
             page.detail.setPlainText(error)
+            if page is self.modulation:
+                self.demodulation_summary.setText("Analysis failed for this selection")
+                self.demodulation_data.setPlainText(error)
+            self._update_analysis_controls()
+            if self._timeline_selection is not None and not self._timeline_timer.isActive():
+                self._apply_timeline_selection()
             return
         page.result = result
         page.status.setText(f"Analysis complete · {elapsed:.2f} s")
         page.set_metrics(self.pages[page][2](result))
         if page is self.detector:
             self._list_bursts(result)
+        elif page is self.modulation:
+            self._render_demodulation(result)
+        else:
+            self.lte_broadcast.display(result, time_ms=self.lte.input.time_ms,
+                                       message="No LTE cell confirmed at the selected time.")
         self.render_page(page)
+        self._update_analysis_controls()
+        if self._timeline_selection is not None and not self._timeline_timer.isActive():
+            self._apply_timeline_selection()
+        elif page is self.lte and self._refresh_modulation:
+            self._refresh_modulation = False
+            self._start_classification(page.input, result, page.source.text(), navigate=False)
 
     def render_page(self, page):
         self.pages[page][1](page.result)
 
     def _lte_metrics(self, result):
-        if self.lte.source.currentData() == "sib1":
-            rows = (("CRC-24A", "Native FEC round trip"), ("PLMN", "Synthetic network"),
-                    ("TAC", "Tracking area code"), ("Band", "Fixture configuration"))
-            values = ("—",) * 4
-            if result:
-                sib = result.sib
-                values = ("Passed", sib.plmn_id, f"0x{sib.tracking_area_code:04X}", sib.freq_band)
-        else:
-            rows = (("Physical cell ID", "PSS + SSS"), ("Downlink bandwidth", "Broadcast MIB"),
-                    ("Transmit ports", "PBCH antenna mask"), ("PBCH CRC-16", "Verified BCH payload"))
-            values = ("—",) * 4
-            if result:
-                decision = result.decision
-                mib = decision.lte_mib
-                values = (decision.pci if decision.pci is not None else "No lock",
-                          f'{mib["mib"]["downlink_bandwidth_hz"] / 1e6:g} MHz' if mib else "—",
-                          mib["antenna_ports"] if mib else "—", "Passed" if mib else "No MIB")
+        rows = (("Physical cell ID", "PSS + SSS"), ("Downlink bandwidth", "Broadcast MIB"),
+                ("Transmit ports", "PBCH antenna mask"), ("PBCH CRC-16", "Verified BCH payload"))
+        values = ("—",) * 4
+        if result and result.decision:
+            decision = result.decision
+            mib = decision.lte_mib
+            values = (decision.pci if decision.pci is not None else "No lock",
+                      f'{mib["mib"]["downlink_bandwidth_hz"] / 1e6:g} MHz' if mib else "—",
+                      mib["antenna_ports"] if mib else "—", "Passed" if mib else "No MIB")
         return [(title, value, note) for (title, note), value in zip(rows, values)]
 
     def _render_lte(self, result):
         page = self.lte
         page.chart_title.setText("RF & synchronization")
+        pss_available = result is not None and result.pss is not None
+        page.view.model().item(1).setEnabled(pss_available)
+        page.view.model().item(2).setEnabled(pss_available)
         view = page.view.currentIndex()
+        if view and not pss_available:
+            page.view.blockSignals(True)
+            page.view.setCurrentIndex(0)
+            page.view.blockSignals(False)
+            view = 0
         self.spectrum_curve = None
         self.waterfall.setVisible(view == 0)
         self.time_bar.setVisible(view == 0)
@@ -686,6 +1015,7 @@ class SignalXDemo(QMainWindow):
             page.plot.showAxis("bottom")
             setup_plot(page.plot, "In-phase", "Quadrature", aspect=True)
         if result is None:
+            self.spectrum_history = None
             self.waterfall_image.clear()
             self.time_cursor.hide()
             self.time_slider.setEnabled(False)
@@ -726,28 +1056,17 @@ class SignalXDemo(QMainWindow):
                               f"TAC             0x{sib.tracking_area_code:04X}",
                               f"ECI             0x{sib.cell_identity:07X}", f"Band            {sib.frequency_band}"]
                 else:
-                    lines += ["", "SIB1            No CRC-valid full-band message"]
+                    lines += ["", result.sib1_status]
             elif decision.reason:
                 lines += [decision.reason]
             page.detail.setPlainText("\n".join(lines))
         else:
-            sib = result.sib
-            page.summary.setText("Synthetic SIB1 decoded and verified")
-            page.context.setText("The plots show generated LTE IQ. The SIB1 payload was tested separately with srsRAN Turbo.")
-            page.detail.setPlainText("\n".join((
-                "Source          Synthetic SIB1 payload",
-                "Native FEC      srsRAN Turbo round trip",
-                "CRC-24A         Passed", "",
-                f"PLMN            {sib.plmn_id}",
-                f"Operator        {sib.operator_name}",
-                f"TAC             0x{sib.tracking_area_code:04X}",
-                f"ECI             0x{sib.cell_identity:07X}",
-                f"eNodeB / sector {sib.enodeb_id} / {sib.sector_id}",
-                f"Band            {sib.freq_band}",
-                f"Q-RxLevMin      {sib.q_rx_lev_min_dbm} dBm",
-                f"Payload         {len(sib.raw_bits)} bits", "",
-                "Control fields  Configured in fixture",
-            )))
+            page.summary.setText("Selected channel spectrum ready")
+            page.context.setText("Use Find bursts in this signal to detect and classify the selected waveform.")
+            page.detail.setPlainText(f"Source          {result.source_name}\n"
+                                     f"Sample rate     {result.rate:,} IQ/s\n"
+                                     f"Window          {len(result.capture.iq):,} samples\n"
+                                     "LTE search needs a wider selection centered on the cell and enough contiguous IQ.")
         if view == 0:
             self._render_waterfall(result)
         elif view == 1:
@@ -766,20 +1085,24 @@ class SignalXDemo(QMainWindow):
     def _render_waterfall(self, result):
         page = self.lte
         history = result.history
+        self.spectrum_history = history
         frequency = history.frequency_mhz
         edges = history.time_edges_ms
         step = frequency[1] - frequency[0]
         lower, upper = float(frequency[0] - step / 2), float(frequency[-1] + step / 2)
-        low_power, high_power = np.percentile(history.power_db, (10, 99.5))
-        high_power = max(high_power, low_power + 1)
+        if history.color_levels is None:
+            low_power, high_power = np.percentile(history.power_db, (10, 99.5))
+            high_power = max(high_power, low_power + 1)
+        else:
+            low_power, high_power = history.color_levels
         self.waterfall_image.setImage(history.power_db, autoLevels=False, levels=(low_power, high_power))
-        self.waterfall_image.setRect(QRectF(lower, 0.0, upper - lower, edges[-1]))
-        self.waterfall.setYRange(0.0, float(edges[-1]), padding=0)
+        self.waterfall_image.setRect(QRectF(lower, float(edges[0]), upper - lower, float(edges[-1] - edges[0])))
+        self.waterfall.setYRange(float(edges[0]), float(edges[-1]), padding=0)
         page.plot.setXRange(lower, upper, padding=0)
         self.waterfall.setXLink(page.plot)
         self.spectrum_curve = page.plot.plot(pen=pg.mkPen(CYAN, width=1.6))
-        previous = self.time_slider.value() if self.time_slider.isEnabled() else 0
-        if not self.time_slider.isEnabled() and result.decision and result.decision.lte_mib:
+        previous = self.time_slider.value() if self.time_slider.isEnabled() else (history.initial_row or 0)
+        if history.initial_row is None and not self.time_slider.isEnabled() and result.decision and result.decision.lte_mib:
             position = result.decision.lte_mib["input_frame_start"]
             time_ms = 1000 * position["numerator"] / (position["denominator"] * result.rate)
             previous = int(np.searchsorted(edges, time_ms, side="right") - 1)
@@ -790,18 +1113,54 @@ class SignalXDemo(QMainWindow):
         self.time_slider.setEnabled(True)
         self.time_cursor.show()
         self._update_time_slice(self.time_slider.value())
-        page.chart_note.setText(
-            f"Click the waterfall to inspect that time · Dark to bright  {low_power:.0f} to {high_power:.0f} dBFS/Hz"
-        )
+        if previous == history.initial_row and history.initial_trace is not None:
+            self.spectrum_curve.setData(frequency, history.initial_trace)
+            page.chart_note.setText(f"{history.display_source} · {history.trace_name} · Click the waterfall to inspect a row")
 
     def _update_time_slice(self, index):
-        if self.spectrum_curve is None:
-            return
-        history = self.lte.result.history
-        time = (history.time_edges_ms[index] + history.time_edges_ms[index + 1]) / 2
+        history = self.spectrum_history
+        time = history.time_edges_ms[index]
         self.spectrum_curve.setData(history.frequency_mhz, history.power_db[index])
         self.time_cursor.setPos(time)
         self.time_label.setText(f"{time:7.1f} ms")
+        self.lte.chart_note.setText(f"{history.display_source} · Selected row · Click the waterfall to inspect another time")
+
+    def _select_timeline_row(self, index):
+        if self.spectrum_curve is None or self.closing:
+            return
+        self._update_time_slice(index)
+        time_ms = float(self.spectrum_history.time_edges_ms[index])
+        selection = self.lte.input
+        if self._timeline_selection is None and time_ms == selection.time_ms:
+            return
+        self._timeline_selection = replace(selection, time_ms=time_ms, trace_db=None, trace_name="Selected row")
+        self._timeline_timer.start()
+        self.lte.result = None
+        self.lte.summary.setText(f"Analyzing IQ from {time_ms:.1f} ms…")
+        self.lte.context.clear()
+        self.lte.detail.clear()
+        self.lte.set_metrics(self._lte_metrics(None))
+        self.lte_broadcast.display(None, message=f"Analyzing LTE at {time_ms:.1f} ms…")
+        if self.modulation.input is not None:
+            self._refresh_modulation = True
+            self.modulation.input = None
+            self.modulation.source.setText("Awaiting selected time")
+            self.reset_page(self.modulation)
+        self.demodulation_data.clear()
+        next_step = "waiting for recovery" if self._refresh_modulation else "classify from Find bursts"
+        self.demodulation_summary.setText(f"Selected time {time_ms:.1f} ms · {next_step}")
+        self._update_analysis_controls()
+
+    def _apply_timeline_selection(self):
+        if self.closing or self._timeline_selection is None or any(page.pending for page in self.pages):
+            return
+        selection, self._timeline_selection = self._timeline_selection, None
+        self._set_lte_input(selection)
+        if self.detector.input is not None:
+            self.detector.input = selection
+            self.burst_list.setCurrentCell(-1, -1)
+            self.detector.detail_select.setCurrentIndex(0)
+        self.run_example(self.lte, refresh_time=True)
 
     def _pick_waterfall_time(self, event):
         if not self.time_slider.isEnabled() or event.button() != Qt.MouseButton.LeftButton:
@@ -810,30 +1169,25 @@ class SignalXDemo(QMainWindow):
         if not view.sceneBoundingRect().contains(event.scenePos()):
             return
         time = view.mapSceneToView(event.scenePos()).y()
-        edges = self.lte.result.history.time_edges_ms
-        self.time_slider.setValue(int(np.searchsorted(edges, time, side="right") - 1))
-
-    @staticmethod
-    def _percent(value):
-        return f"{value:.0%}" if value is not None else "—"
+        edges = self.spectrum_history.time_edges_ms
+        row = int(np.searchsorted(edges, time, side="right") - 1)
+        self.time_slider.setValue(row)
 
     def _detector_metrics(self, result):
-        metrics = result.metrics if result is not None else {}
         captures = result.captures if result is not None else ()
         counts = [len(c.features.features) for c in captures if c.features]
+        noise = result.noise_power if result is not None else None
         return (
-            ("Detected bursts", metrics.get("captures", "—"), "From the input"),
-            ("Matched activities", f'{metrics["matched"]} / {metrics["truth_activities"]}' if metrics else "—",
-             "Fixture activity matching"),
-            ("Captured samples", ("Exact" if metrics["exact_capture_iq"] else "Mismatch") if captures else "—",
-             "Compared with input"),
+            ("Detected bursts", len(captures) if result is not None else "—", "From the selected channel"),
+            ("Samples inspected", f"{len(result.source.iq):,}" if result is not None else "—", "Channel IQ"),
+            ("Noise power", f"{noise:.3g}" if noise is not None else "—", "Quietest stable interval"),
             ("Features per burst", max(counts, default="—"), "Available in Technical"),
         )
 
     def _list_bursts(self, result):
         page = self.detector
         captures = result.captures
-        ms = 1000 / result.annotations["sample_rate_hz"]
+        ms = 1000 / result.source.rate_hz
         self.burst_list.blockSignals(True)
         self.burst_list.setRowCount(len(captures))
         page.detail_select.blockSignals(True)
@@ -843,7 +1197,8 @@ class SignalXDemo(QMainWindow):
             event = capture.event
             name = f"Burst {index + 1}"
             duration = event.detected_end_sample - event.detected_start_sample
-            for column, value in enumerate((name, f"{event.detected_start_sample * ms:.2f}", f"{duration * ms:.2f}")):
+            start_ms = result.snapshot_offset_ms + event.detected_start_sample * ms
+            for column, value in enumerate((name, f"{start_ms:.2f}", f"{duration * ms:.2f}")):
                 item = QTableWidgetItem(value)
                 if column:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -863,12 +1218,13 @@ class SignalXDemo(QMainWindow):
     def _pick_burst(self, event):
         page = self.detector
         result = page.result
-        if result is None or event.button() != Qt.MouseButton.LeftButton:
+        if not self.classify.isEnabled() or result is None or event.button() != Qt.MouseButton.LeftButton:
             return
         view = page.plot.getViewBox()
         if not view.sceneBoundingRect().contains(event.scenePos()):
             return
-        sample = view.mapSceneToView(event.scenePos()).x() * result.annotations["sample_rate_hz"] / 1000
+        time_ms = view.mapSceneToView(event.scenePos()).x() - result.snapshot_offset_ms
+        sample = time_ms * result.source.rate_hz / 1000
         index = next((index for index, capture in enumerate(result.captures)
                       if capture.event.detected_start_sample <= sample < capture.event.detected_end_sample), -1)
         page.detail_select.setCurrentIndex(index + 1)
@@ -876,29 +1232,30 @@ class SignalXDemo(QMainWindow):
     def _render_detector(self, result):
         page = self.detector
         page.chart_title.setText("Burst timeline")
-        page.chart_note.setText("Cyan  signal level    ·    Amber  labeled activity    ·    Green  detected burst")
-        setup_plot(page.plot, "Elapsed time (ms)", "IQ magnitude")
+        page.chart_note.setText("Cyan  signal level    ·    Green  detected burst")
+        setup_plot(page.plot, "Time in Wideband snapshot (ms)", "IQ magnitude")
         self.burst_focus = None
         if result is None:
             return
         total = len(result.captures)
-        page.summary.setText(f"{total} {'burst' if total == 1 else 'bursts'} detected" if total else "No bursts detected")
-        page.context.setText("Select a burst in the list or timeline to highlight it." if total else
-                             "The detector found no activity above its threshold.")
-        annotations = result.annotations
-        ms = 1000 / annotations["sample_rate_hz"]
+        if result.reference_error:
+            page.summary.setText("Burst detection unavailable")
+            page.context.setText(result.reference_error)
+        elif total:
+            page.summary.setText(f"{total} {'burst' if total == 1 else 'bursts'} detected")
+            page.context.setText("Select a burst in the list or timeline to highlight it.")
+        else:
+            page.summary.setText("No burst above the estimated background")
+            page.context.setText("The result covers the selected band across the entire snapshot.")
+        ms = 1000 / result.source.rate_hz
+        offset = result.snapshot_offset_ms
         top = float(result.display_magnitude.max()) * 1.07
-        for row in annotations["fullband_activity_intervals"]:
-            band = pg.LinearRegionItem((row["start_sample"] * ms, row["end_sample"] * ms),
-                                       movable=False, brush=pg.mkBrush(247, 198, 116, 32),
-                                       pen=pg.mkPen(None))
-            band.setZValue(-10)
-            page.plot.addItem(band)
-        page.plot.plot(result.display_samples * ms, result.display_magnitude, pen=pg.mkPen(CYAN))
+        page.plot.plot(offset + result.display_samples * ms, result.display_magnitude, pen=pg.mkPen(CYAN))
         for capture in result.captures:
             event = capture.event
-            page.plot.plot([event.detected_start_sample * ms, event.detected_end_sample * ms],
+            page.plot.plot([offset + event.detected_start_sample * ms, offset + event.detected_end_sample * ms],
                            [top, top], pen=pg.mkPen(GREEN, width=4))
+        page.plot.setXRange(0, offset + len(result.source.iq) * ms, padding=0)
         self.burst_focus = pg.LinearRegionItem((0, 0), movable=False, brush=pg.mkBrush(88, 221, 220, 52),
                                                pen=pg.mkPen(CYAN, width=1))
         page.plot.addItem(self.burst_focus, ignoreBounds=True)
@@ -916,36 +1273,20 @@ class SignalXDemo(QMainWindow):
         if self.burst_focus is not None:
             self.burst_focus.setVisible(index >= 0)
         if index < 0:
-            ann, m = result.annotations, result.metrics
-            estimator = "AR(1)" if result.config.detector_profile == "online_ar1" else "Gaussian"
-            noise = m["calibrated_noise_power"]
-            lines = [
-                f"Record       {result.record.record_id}",
-                f"Scenario     {result.record.scenario.replace('_', ' ')}",
-                f'Sample rate  {ann["sample_rate_hz"] / 1e6:g} MS/s',
-                f'Background   {m["noise_model"]}',
-                f"Estimator    Causal online {estimator}",
-                f"Noise power  {noise:.3g}" if noise is not None else "Noise power  unavailable",
-            ]
-            if estimator == "AR(1)" and m["online_noise"]["coefficient"] is not None:
-                real, imaginary = m["online_noise"]["coefficient"]
-                lines.append(f"AR(1) coeff  {real:.3f}{imaginary:+.3f}j")
-            lines += [
-                "", f'Truth        {m["truth_activities"]} activities / {m["truth_emitters"]} emitters',
-                f'Matched      {m["matched"]} (IoU ≥ {result.config.minimum_iou:g})',
-                f'Missed/extra {m["misses"]} / {m["extras"]}',
-                f'Recall       {self._percent(m["event_recall"])}',
-                f'Precision    {self._percent(m["event_precision"])}',
-                f'Pre / post   {result.config.pre_trigger_samples} / {result.config.post_trigger_samples} samples',
-                "", "Choose a burst to inspect its features.",
-            ]
+            noise = result.noise_power
+            lines = [f"Source       {result.source.name}", f"Sample rate  {result.source.rate_hz:,} samples/s",
+                     "Reference    Lowest-power contiguous interval in the selected band",
+                     f"Noise power  {noise:.3g}" if noise is not None else "Noise power  unavailable",
+                     "", "Choose a burst to inspect its features."]
             page.detail.setPlainText("\n".join(lines))
             return
         capture = result.captures[index]
         event = capture.event
         if self.burst_focus is not None:
-            ms = 1000 / result.annotations["sample_rate_hz"]
-            self.burst_focus.setRegion((event.detected_start_sample * ms, event.detected_end_sample * ms))
+            ms = 1000 / result.source.rate_hz
+            offset = result.snapshot_offset_ms
+            self.burst_focus.setRegion((offset + event.detected_start_sample * ms,
+                                        offset + event.detected_end_sample * ms))
         features = capture.features.features if capture.features else {}
         lines = [f"IQ range       [{event.event_start_sample:,}, {event.event_end_sample:,})",
                  f"Detected range [{event.detected_start_sample:,}, {event.detected_end_sample:,})",
@@ -957,16 +1298,14 @@ class SignalXDemo(QMainWindow):
         page.detail.setPlainText("\n".join(lines))
 
     def _modulation_metrics(self, result):
-        truth, route, confidence, status = ("—",) * 4
-        input_type = "Reference label"
+        label_value, route, confidence, status = ("—",) * 4
         if result:
-            row, _, decision = result
-            input_type = "Synthetic reference" if row["label"] is not None else "Local recording"
-            truth = ROUTE_NAMES.get(row["label"], "Unlabeled")
+            _, _, decision = result
+            label_value = ROUTE_NAMES.get(decision.modulation, "LTE" if decision.waveform == "lte" else "Unknown")
             route = ROUTE_NAMES.get(decision.demodulation_route, "Declined")
             confidence = f"{decision.confidence:.3%}" if decision.confidence is not None else "—"
             status = "Accepted" if decision.status == "classified" else decision.status.replace("_", " ").capitalize()
-        return (("Known input", truth, input_type), ("Receiver route", route, "Classifier output"),
+        return (("Waveform estimate", label_value, "Selected channel"), ("Receiver route", route, "Verified handoff"),
                 ("Top score", confidence, "Model score"), ("Decision", status, "Routing gate"))
 
     def _render_modulation(self, result):
@@ -999,35 +1338,34 @@ class SignalXDemo(QMainWindow):
         else:
             setup_plot(page.plot, "In-phase (normalized)", "Quadrature (normalized)", aspect=True)
         page.chart_note.clear()
+        self.modulation_evidence.clear()
         if result is None:
             return
         row, iq, decision = result
         rate = row["rate"]
         page.chart_note.setText(f"{iq.size:,} contiguous IQ samples at {rate / 1e6:g} MS/s")
-        if row["label"] is None:
-            snr = "Unavailable"
-            source = f"Local recording · {rate / 1e6:g} MS/s"
-        else:
-            snr = "Noise-only control" if row["label"] == "noise" else f'+{row["snr_db"]:g} dB nominal'
-            source = f"Synthetic input · {snr}"
+        source = f"{row['name']} · {rate / 1e6:g} MS/s of channel IQ"
         route = ROUTE_NAMES.get(decision.demodulation_route)
         demod = decision.demodulation
         page.summary.setText(f"Signal identified as {route}" if route else "No receiver route selected")
         page.context.setText(source if route else f"{source}\n{decision.reason or ''}".rstrip())
+        evidence = [f"{name}  {value}" for name, value in decision.evidence]
+        if demod is not None:
+            evidence.append(f"Receiver verification  {demod.clock_source.replace('_', ' ')} clock · "
+                            f"{demod.symbol_rate_baud:g} Bd")
+        if evidence:
+            self.modulation_evidence.setText("Decision evidence\n" + "\n".join(evidence))
         page.detail.setPlainText("\n".join((
-            f'Corpus       {row["source"]}',
-            f'Parent       {row["parent"]}',
-            f'SNR          {snr}',
-            f'Window       [{decision.start_sample:,}, {decision.end_sample:,})', "",
+            f'Source       {row["name"]}',
+            f'IQ window    [{decision.start_sample:,}, {decision.end_sample:,})', "",
             f"Waveform     {decision.waveform or '—'}",
             f"Modulation   {decision.modulation or '—'}",
             f"Route        {decision.demodulation_route or '—'}",
             f"Status       {decision.status}",
             *((f"Symbol rate  {demod.symbol_rate_baud:g} Bd", f"Bits         {demod.bit_count:,}",
                f"Packets      {len(demod.packets)} CRC-valid") if demod else ()),
-            f'Checkpoint   {row["checkpoint"]}',
             f"Model SHA    {decision.model_sha256[:16]}…" if decision.model_sha256 else "",
-            "", decision.reason or "Decision met the checkpoint route gate.",
+            "", *evidence, "", decision.reason or "The decision met the receiver route gate.",
         )))
         if view == 0:
             hz, psd = welch(iq, fs=rate, nperseg=512, return_onesided=False)
@@ -1054,17 +1392,62 @@ class SignalXDemo(QMainWindow):
             )
             self._scatter(page.plot, symbols.real, symbols.imag)
 
+    def _show_demodulation(self):
+        self.tabs.setCurrentWidget(self.demodulation)
+
+    def _render_demodulation(self, result):
+        row, _, decision = result
+        lines = [f"Selection               {self.modulation.source.text()}",
+                 f"Channel sample rate     {row['rate']:,} samples/s"]
+        demod = decision.demodulation
+        if demod is not None:
+            summary = f"{decision.demodulation_route.upper()} · {demod.bit_count:,} recovered bits"
+            lines.extend((
+                f"Symbol rate             {demod.symbol_rate_baud:g} Bd",
+                f"Carrier offset          {demod.carrier_offset_hz:+.2f} Hz",
+                f"Symbols                 {demod.symbol_count:,}",
+                f"Bits per symbol         {demod.bits_per_symbol}",
+                f"Bit mapping             {demod.bit_mapping}",
+                f"Phase hypotheses        {demod.phase_ambiguity}",
+                f"Clock source            {demod.clock_source}", "",
+            ))
+            packed = bytes.fromhex(demod.packed_bits_hex)
+            preview = min(512, demod.bit_count)
+            bits = np.unpackbits(np.frombuffer(packed[:(preview + 7) // 8], dtype=np.uint8))[:preview]
+            lines.extend((f"First {preview:,} hard bits", " ".join(
+                "".join(map(str, bits[start:start + 8])) for start in range(0, preview, 8)),
+                "", f"Packed hard bits in hex · {demod.bit_count:,} valid bits", packed.hex(" ")))
+            if demod.packets:
+                lines.extend(("", "Decoded packets"))
+                lines.extend(f"{packet.protocol.upper()} · CRC {'passed' if packet.crc_valid else 'failed'} · {packet.payload_hex}"
+                             for packet in demod.packets)
+            else:
+                lines.extend(("", "No CRC-verified packets in this observation."))
+        elif decision.lte_mib:
+            mib = decision.lte_mib
+            summary = f"LTE · PCI {decision.pci} · PBCH CRC passed"
+            lines.extend((f"System frame number     {mib['system_frame_number']}",
+                          f"LTE MIB payload         {''.join(map(str, mib['mib']['payload_bits']))}"))
+            for sib in row["ota_sib1"]:
+                lines.append(f"SIB1 · CRC passed · PLMN {', '.join(sib.plmn_ids)} · cell 0x{sib.cell_identity:07X}")
+        else:
+            summary = "No recovered data for this selection"
+            lines.append(decision.reason or "The receiver did not recover verified symbols or a broadcast payload.")
+        self.demodulation_summary.setText(summary)
+        self.demodulation_data.setPlainText("\n".join(lines))
+
     @staticmethod
     def _scatter(plot, i, q):
         plot.plot(i, q, pen=None, symbol="o", symbolSize=5, symbolPen=None,
                   symbolBrush=pg.mkBrush(88, 221, 220, 125))
 
     def closeEvent(self, event):
-        if self.deep_analysis.recording_in_progress:
-            self.footer_status.setText("IQ recording is still in progress. Stop it in Deep Analysis or let it finish.")
+        if self.wideband.recording_in_progress:
+            self.footer_status.setText("IQ recording is still in progress. Stop it in Wideband or let it finish.")
             event.ignore()
             return
         self.closing = True
+        self._timeline_timer.stop()
         if any(page.pending for page in self.pages):
             self.footer_status.setText("Waiting for the current analysis to finish before closing")
             event.ignore()

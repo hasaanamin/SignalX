@@ -20,15 +20,16 @@ from signal_processing.classification.receiver import (
     WaveformClassifier,
 )
 from signal_processing.classification.waveform_features import SAMPLE_RATE, WINDOW
-from signal_processing.core import StreamInfo
+from signal_processing.core import IQBlock, StreamInfo
 from signal_processing.lte.synth import waveform
 from signal_processing.sources.pluto_source import PlutoSourceFactory
 from signal_processing.sources.streaming import SourceCancelled
 from signal_processing.ui.demo_data import WAVEFORMS, _read_iq
 
 CAPTURE_RATES = (1_000_000, 1_920_000, 2_000_000, 2_400_000, 3_840_000, 4_000_000,
-                 5_000_000, 7_680_000, 8_000_000, 10_000_000, 12_000_000, 15_360_000, 20_000_000)
-LIVE_RATES = tuple(rate for rate in CAPTURE_RATES if rate >= 1_920_000)
+                 5_000_000, 7_680_000, 8_000_000, 10_000_000, 12_000_000, 15_360_000, 20_000_000,
+                 23_040_000, 30_720_000)
+LIVE_RATES = tuple(rate for rate in CAPTURE_RATES if 1_920_000 <= rate <= 20_000_000)
 CHANNEL_LTE_RATE = 1_920_000
 AMC_WIDTH = (220_000, 500_000)
 OTA_AMC_WIDTH = (100_000, 1_000_000)
@@ -63,6 +64,45 @@ class ChannelAnalysis:
     rate_hz: int
     source_time_ms: float
     decision: Classification
+    iq: np.ndarray
+
+
+@dataclass(frozen=True)
+class ChannelSelection:
+    source: Capture
+    time_ms: float
+    lower_hz: float
+    upper_hz: float
+    history: Spectrum | None = None
+    trace_name: str = "Selected row"
+    trace_db: np.ndarray | None = None
+
+    @property
+    def is_lte_width(self):
+        return LTE_WIDTH[0] <= self.upper_hz - self.lower_hz <= LTE_WIDTH[1]
+
+    @property
+    def center_hz(self):
+        if self.source.center_hz is not None:
+            return round(self.source.center_hz + (self.lower_hz + self.upper_hz) / 2)
+        return None
+
+
+@dataclass(frozen=True)
+class DemoChannel:
+    name: str
+    center_hz: int
+    width_hz: int
+    start_ms: int
+    end_ms: int
+    psk_order: int | None = None
+
+
+DEMO_CHANNELS = (
+    DemoChannel("BPSK", -1_450_000, 360_000, 20, 230, 2),
+    DemoChannel("QPSK", -650_000, 360_000, 45, 275, 4),
+    DemoChannel("LTE", 1_100_000, 1_300_000, 30, 280),
+)
 
 
 def preview(capture):
@@ -94,6 +134,11 @@ def _display_db(power):
     return 10 * np.log10(np.maximum(power, 1e-20))
 
 
+def waterfall_levels(spectrum):
+    low, high = np.percentile(spectrum.power_db, (10, 99.7))
+    return float(low), float(max(high, low + 1))
+
+
 def recording(path, rate_hz, start_seconds):
     if path.suffix.lower() == ".sigmf-meta":
         iq, rate, origin, center = open_sigmf(path)
@@ -102,6 +147,22 @@ def recording(path, rate_hz, start_seconds):
     start_sample = round(start_seconds * rate_hz)
     iq = _read_iq(path, rate_hz, start_sample=start_sample)
     return Capture(path.name, rate_hz, iq, start_sample)
+
+
+def record_snapshot(path, capture):
+    """Save the displayed raw capture to SigMF without replaying the source."""
+    recorder = IQRecorder(path, capture.rate_hz, capture.center_hz, capture.name,
+                          len(capture.iq), queue_blocks=1)
+
+    def feed():
+        try:
+            stream = StreamInfo("wideband-recording", capture.name, capture.rate_hz, capture.center_hz)
+            recorder.offer(IQBlock(stream, 0, capture.start_sample, None, capture.iq))
+        except (TypeError, ValueError) as exc:
+            recorder.finish(str(exc))
+
+    Thread(target=feed, daemon=True, name="wideband-record-snapshot").start()
+    return recorder
 
 
 def example():
@@ -114,15 +175,18 @@ def example():
     baud = rate / sps
     taps = firwin2(12 * sps + 1, [0, .325 * baud, .5 * baud, .675 * baud, rate / 2],
                    [1, 1, np.sqrt(.5), 0, 0], fs=rate)
-    for order, frequency, start_ms, end_ms in ((2, -1_450_000, 20, 230), (4, -650_000, 45, 275)):
-        start, end = start_ms * rate // 1000, end_ms * rate // 1000
-        symbols = np.exp((2j * np.pi / order) * rng.integers(order, size=(end - start) // sps + 13))
-        signal = upfirdn(taps, symbols, up=sps)[6 * sps:6 * sps + end - start]
+    for channel in DEMO_CHANNELS:
+        start = channel.start_ms * rate // 1000
+        length = (channel.end_ms - channel.start_ms) * rate // 1000
+        if channel.psk_order is not None:
+            order = channel.psk_order
+            symbols = np.exp((2j * np.pi / order) * rng.integers(order, size=length // sps + 13))
+            signal = upfirdn(taps, symbols, up=sps)[6 * sps:6 * sps + length]
+        else:
+            frames = (channel.end_ms - channel.start_ms) // 10
+            signal = resample_poly(waveform(pci=42, frames=frames, rate=2_000_000, onset=0), 5, 2)
         signal *= .12 / np.sqrt(np.mean(np.abs(signal)**2))
-        iq[start:end] += signal * np.exp((2j * np.pi * frequency / rate) * np.arange(end - start))
-    cell = resample_poly(waveform(pci=42, frames=28, rate=2_000_000, onset=0), 5, 2)
-    cell *= .12 / np.sqrt(np.mean(np.abs(cell)**2))
-    iq[:len(cell)] += cell * np.exp((2j * np.pi * 1_100_000 / rate) * np.arange(len(cell)))
+        iq[start:start + len(signal)] += signal * np.exp((2j * np.pi * channel.center_hz / rate) * np.arange(len(signal)))
     return Capture("Simultaneous BPSK, QPSK and LTE", rate, iq)
 
 
@@ -161,6 +225,14 @@ def _prepare_channel(capture, time_ms, lower_hz, upper_hz, amc=None):
             low = NARROW_FSK_MINIMUM_HZ / 1000
         raise ValueError(f"Select {low:g}–{high:g} kHz for modulation, or 1.20–1.80 MHz centered on LTE.")
 
+    filtered, source_time_ms = _filter_channel(capture, time_ms, lower_hz, upper_hz,
+                                               rate, max_ms, transition)
+    if len(filtered) < minimum:
+        raise ValueError(f"Select an earlier time with at least {1000 * minimum / rate:g} ms of IQ remaining.")
+    return filtered, rate, source_time_ms, profile, guard
+
+
+def _filter_channel(capture, time_ms, lower_hz, upper_hz, rate, max_ms, transition=None):
     start = max(0, round(time_ms * capture.rate_hz / 1000))
     # Filter extra IQ around the requested start so the observation has no FIR edge transient.
     padding = capture.rate_hz // 1000
@@ -172,10 +244,28 @@ def _prepare_channel(capture, time_ms, lower_hz, upper_hz, amc=None):
                                      transition_hz=transition)
     skip = max(0, (start - begin) * rate // capture.rate_hz - leading)
     filtered = filtered[skip:skip + round(max_ms * rate / 1000)]
-    if len(filtered) < minimum:
-        raise ValueError(f"Select an earlier time with at least {1000 * minimum / rate:g} ms of IQ remaining.")
     source_time_ms = (capture.start_sample + begin) * 1000 / capture.rate_hz + (leading + skip) * 1000 / rate
-    return filtered, rate, source_time_ms, profile, guard
+    return filtered, source_time_ms
+
+
+def inspect_selection(selection):
+    """Isolate IQ for display and downstream analysis without running AMC."""
+    capture, time_ms, lo, hi = (selection.source, selection.time_ms,
+                                selection.lower_hz, selection.upper_hz)
+    if selection.is_lte_width and capture.rate_hz >= CHANNEL_LTE_RATE:
+        rate = CHANNEL_LTE_RATE
+    else:
+        # Use an integer decimation factor to keep the resampler filter bounded.
+        target = max(48_000, round(2 * (hi - lo)))
+        maximum = min(128, max(1, capture.rate_hz // target))
+        factor = next(value for value in range(maximum, 0, -1) if capture.rate_hz % value == 0)
+        rate = capture.rate_hz // factor
+    clearance = min(capture.rate_hz / 2 - max(abs(lo), abs(hi)), (rate - (hi - lo)) / 2)
+    transition = min(float(np.clip(.1 * (hi - lo), 10_000, 40_000)), .9 * clearance)
+    iq, source_time_ms = _filter_channel(capture, time_ms, lo, hi, rate, LTE_WINDOW_MS, transition)
+    if not len(iq):
+        raise ValueError("Select an earlier point with more IQ remaining.")
+    return Capture(capture.name, rate, iq, round(source_time_ms * rate / 1000), selection.center_hz)
 
 
 class ChannelAnalyzer:
@@ -196,15 +286,16 @@ class ChannelAnalyzer:
     def _lte(self):
         return WaveformClassifier()
 
-    def analyze(self, capture, time_ms, lower_hz, upper_hz):
+    def analyze(self, capture, time_ms, lower_hz, upper_hz, *, include_evidence=False):
         wide = LTE_WIDTH[0] <= upper_hz - lower_hz <= LTE_WIDTH[1]
         amc = None if wide else self._amc
         filtered, rate, source_time_ms, profile, guard = _prepare_channel(
             capture, time_ms, lower_hz, upper_hz, amc=amc)
         classifier = self._amc if profile == "standalone" else self._lte
         decision = classifier.classify_iq(filtered, rate, capture_id=capture.name,
-                                            profile=profile, noise_guard_hz=guard, channelized=True)
-        return ChannelAnalysis(rate, source_time_ms, decision)
+                                            profile=profile, noise_guard_hz=guard, channelized=True,
+                                            include_evidence=include_evidence)
+        return ChannelAnalysis(rate, source_time_ms, decision, filtered)
 
 
 class PlutoMonitor:
