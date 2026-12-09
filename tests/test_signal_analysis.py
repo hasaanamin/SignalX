@@ -225,9 +225,10 @@ def test_desktop_routes_wideband_selection_through_bursts_classification_and_dat
     rows = np.random.default_rng(84).normal(size=(2, 128)).astype(np.complex64)
     estimator = sklearn.DummyClassifier(strategy="constant", constant="bpsk").fit(
         frame_features(rows), ["bpsk", "qpsk"])
+    models = {128: dict(model=estimator, thresholds={"bpsk": .9})}
     checkpoint = tmp_path / "model.joblib"
     joblib.dump(dict(profile=PROFILE, sklearn_version=version("scikit-learn"),
-                     models={128: dict(model=estimator, thresholds={"bpsk": .9})},
+                     models=models, recording_models=models,
                      qualified_labels=("bpsk",), symbol_recovery_routes=("bpsk",),
                      route_qualification="test-fixture"), checkpoint)
     monkeypatch.setenv("SIGNALX_AMC_CHECKPOINT", str(checkpoint))
