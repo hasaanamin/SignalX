@@ -1,0 +1,1340 @@
+{
+  "selected": {
+    "method": "weighted log probabilities",
+    "columns": [
+      0,
+      4,
+      5
+    ],
+    "weights": [
+      0.4,
+      0.2,
+      0.4
+    ],
+    "validation_selection": 0.8514826893806458
+  },
+  "model_validation": [
+    {
+      "model": "output\\ota_retrain\\overnight_refinement\\short128.pt",
+      "native": 0.8371071219444275,
+      "pooled": 0.6289499998092651
+    },
+    {
+      "model": "output\\ota_retrain\\correlation600k\\short128.pt",
+      "native": 0.8311928510665894,
+      "pooled": 0.8306928873062134
+    },
+    {
+      "model": "output\\ota_retrain\\hardclass_correlation\\short128.pt",
+      "native": 0.8484642505645752,
+      "pooled": 0.8527892827987671
+    }
+  ],
+  "validation": {
+    "at_or_above_0": {
+      "correct": 13754,
+      "windows": 14000,
+      "accuracy": 0.9824285507202148
+    },
+    "-8": {
+      "correct": 175,
+      "windows": 1400,
+      "accuracy": 0.125
+    },
+    "-6": {
+      "correct": 374,
+      "windows": 1400,
+      "accuracy": 0.2671428620815277
+    },
+    "-4": {
+      "correct": 718,
+      "windows": 1400,
+      "accuracy": 0.5128571391105652
+    },
+    "-2": {
+      "correct": 1020,
+      "windows": 1400,
+      "accuracy": 0.7285714149475098
+    },
+    "0": {
+      "correct": 1255,
+      "windows": 1400,
+      "accuracy": 0.8964285850524902
+    },
+    "2": {
+      "correct": 1357,
+      "windows": 1400,
+      "accuracy": 0.9692857265472412
+    },
+    "4": {
+      "correct": 1381,
+      "windows": 1400,
+      "accuracy": 0.9864285588264465
+    },
+    "6": {
+      "correct": 1391,
+      "windows": 1400,
+      "accuracy": 0.993571400642395
+    },
+    "8": {
+      "correct": 1392,
+      "windows": 1400,
+      "accuracy": 0.9942857027053833
+    },
+    "10": {
+      "correct": 1398,
+      "windows": 1400,
+      "accuracy": 0.9985714554786682
+    },
+    "12": {
+      "correct": 1395,
+      "windows": 1400,
+      "accuracy": 0.9964285492897034
+    },
+    "14": {
+      "correct": 1392,
+      "windows": 1400,
+      "accuracy": 0.9942857027053833
+    },
+    "16": {
+      "correct": 1395,
+      "windows": 1400,
+      "accuracy": 0.9964285492897034
+    },
+    "18": {
+      "correct": 1398,
+      "windows": 1400,
+      "accuracy": 0.9985714554786682
+    }
+  },
+  "test": {
+    "at_or_above_0": {
+      "correct": 17165,
+      "windows": 17500,
+      "accuracy": 0.9808571338653564
+    },
+    "-8": {
+      "correct": 210,
+      "windows": 1750,
+      "accuracy": 0.11999999731779099
+    },
+    "-6": {
+      "correct": 475,
+      "windows": 1750,
+      "accuracy": 0.27142858505249023
+    },
+    "-4": {
+      "correct": 857,
+      "windows": 1750,
+      "accuracy": 0.48971429467201233
+    },
+    "-2": {
+      "correct": 1264,
+      "windows": 1750,
+      "accuracy": 0.7222856879234314
+    },
+    "0": {
+      "correct": 1552,
+      "windows": 1750,
+      "accuracy": 0.8868571519851685
+    },
+    "2": {
+      "correct": 1689,
+      "windows": 1750,
+      "accuracy": 0.9651428461074829
+    },
+    "4": {
+      "correct": 1735,
+      "windows": 1750,
+      "accuracy": 0.991428554058075
+    },
+    "6": {
+      "correct": 1739,
+      "windows": 1750,
+      "accuracy": 0.9937142729759216
+    },
+    "8": {
+      "correct": 1734,
+      "windows": 1750,
+      "accuracy": 0.9908571243286133
+    },
+    "10": {
+      "correct": 1740,
+      "windows": 1750,
+      "accuracy": 0.9942857027053833
+    },
+    "12": {
+      "correct": 1743,
+      "windows": 1750,
+      "accuracy": 0.9959999918937683
+    },
+    "14": {
+      "correct": 1745,
+      "windows": 1750,
+      "accuracy": 0.9971428513526917
+    },
+    "16": {
+      "correct": 1743,
+      "windows": 1750,
+      "accuracy": 0.9959999918937683
+    },
+    "18": {
+      "correct": 1745,
+      "windows": 1750,
+      "accuracy": 0.9971428513526917
+    }
+  },
+  "catalog_only_0db": {
+    "correct": 1584,
+    "windows": 1750,
+    "accuracy": 0.9051428437232971
+  },
+  "test_by_modulation_and_snr": {
+    "-8": {
+      "16QAM": {
+        "count": 250,
+        "correct": 20,
+        "predictions": {
+          "16APSK": 11,
+          "16QAM": 20,
+          "256QAM": 16,
+          "2FSK": 8,
+          "64QAM": 14,
+          "8PSK": 12,
+          "BPSK": 3,
+          "GMSK": 6,
+          "LoRa": 3,
+          "OFDM": 135,
+          "OOK": 6,
+          "QPSK": 16
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 35,
+        "predictions": {
+          "16APSK": 9,
+          "16QAM": 8,
+          "256QAM": 8,
+          "2FSK": 35,
+          "64QAM": 16,
+          "8PSK": 7,
+          "BPSK": 7,
+          "GMSK": 15,
+          "LoRa": 6,
+          "OFDM": 123,
+          "OOK": 6,
+          "QPSK": 10
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 34,
+        "predictions": {
+          "16APSK": 5,
+          "16QAM": 19,
+          "256QAM": 9,
+          "2FSK": 8,
+          "64QAM": 34,
+          "8PSK": 11,
+          "BPSK": 9,
+          "GMSK": 3,
+          "LoRa": 1,
+          "OFDM": 136,
+          "OOK": 5,
+          "QPSK": 10
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 15,
+        "predictions": {
+          "16APSK": 12,
+          "16QAM": 15,
+          "256QAM": 14,
+          "2FSK": 8,
+          "64QAM": 18,
+          "8PSK": 15,
+          "BPSK": 7,
+          "GMSK": 5,
+          "LoRa": 1,
+          "OFDM": 141,
+          "OOK": 7,
+          "QPSK": 7
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 29,
+        "predictions": {
+          "16APSK": 8,
+          "16QAM": 9,
+          "256QAM": 11,
+          "2FSK": 7,
+          "64QAM": 21,
+          "8PSK": 12,
+          "BPSK": 29,
+          "GMSK": 2,
+          "LoRa": 5,
+          "OFDM": 131,
+          "OOK": 9,
+          "QPSK": 6
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 56,
+        "predictions": {
+          "16APSK": 6,
+          "16QAM": 7,
+          "256QAM": 5,
+          "2FSK": 24,
+          "64QAM": 13,
+          "8PSK": 8,
+          "BPSK": 5,
+          "GMSK": 56,
+          "LoRa": 1,
+          "OFDM": 102,
+          "OOK": 17,
+          "QPSK": 6
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 21,
+        "predictions": {
+          "16APSK": 15,
+          "16QAM": 19,
+          "256QAM": 6,
+          "2FSK": 5,
+          "64QAM": 20,
+          "8PSK": 7,
+          "BPSK": 6,
+          "GMSK": 5,
+          "LoRa": 4,
+          "OFDM": 140,
+          "OOK": 2,
+          "QPSK": 21
+        }
+      }
+    },
+    "-6": {
+      "16QAM": {
+        "count": 250,
+        "correct": 54,
+        "predictions": {
+          "16APSK": 14,
+          "16QAM": 54,
+          "256QAM": 13,
+          "2FSK": 8,
+          "64QAM": 23,
+          "8PSK": 14,
+          "BPSK": 11,
+          "GMSK": 8,
+          "LoRa": 1,
+          "OFDM": 77,
+          "OOK": 7,
+          "QPSK": 20
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 69,
+        "predictions": {
+          "16APSK": 10,
+          "16QAM": 6,
+          "256QAM": 15,
+          "2FSK": 69,
+          "64QAM": 15,
+          "8PSK": 16,
+          "BPSK": 7,
+          "GMSK": 39,
+          "LoRa": 1,
+          "OFDM": 50,
+          "OOK": 7,
+          "QPSK": 15
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 54,
+        "predictions": {
+          "16APSK": 21,
+          "16QAM": 14,
+          "256QAM": 26,
+          "2FSK": 7,
+          "64QAM": 54,
+          "8PSK": 19,
+          "BPSK": 19,
+          "GMSK": 4,
+          "LoRa": 3,
+          "OFDM": 63,
+          "OOK": 8,
+          "QPSK": 12
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 44,
+        "predictions": {
+          "16APSK": 21,
+          "16QAM": 13,
+          "256QAM": 20,
+          "2FSK": 6,
+          "64QAM": 25,
+          "8PSK": 44,
+          "BPSK": 12,
+          "GMSK": 5,
+          "LoRa": 2,
+          "OFDM": 86,
+          "OOK": 5,
+          "QPSK": 11
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 94,
+        "predictions": {
+          "16APSK": 6,
+          "16QAM": 13,
+          "256QAM": 12,
+          "2FSK": 9,
+          "64QAM": 17,
+          "8PSK": 8,
+          "BPSK": 94,
+          "GMSK": 12,
+          "LoRa": 2,
+          "OFDM": 56,
+          "OOK": 8,
+          "QPSK": 13
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 108,
+        "predictions": {
+          "16APSK": 4,
+          "16QAM": 9,
+          "256QAM": 10,
+          "2FSK": 47,
+          "64QAM": 13,
+          "8PSK": 4,
+          "BPSK": 3,
+          "GMSK": 108,
+          "LoRa": 2,
+          "OFDM": 24,
+          "OOK": 17,
+          "QPSK": 9
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 52,
+        "predictions": {
+          "16APSK": 15,
+          "16QAM": 21,
+          "256QAM": 19,
+          "2FSK": 9,
+          "64QAM": 31,
+          "8PSK": 16,
+          "BPSK": 10,
+          "GMSK": 11,
+          "LoRa": 1,
+          "OFDM": 61,
+          "OOK": 4,
+          "QPSK": 52
+        }
+      }
+    },
+    "-4": {
+      "16QAM": {
+        "count": 250,
+        "correct": 94,
+        "predictions": {
+          "16APSK": 22,
+          "16QAM": 94,
+          "256QAM": 19,
+          "2FSK": 9,
+          "64QAM": 26,
+          "8PSK": 23,
+          "BPSK": 13,
+          "GMSK": 5,
+          "OFDM": 18,
+          "OOK": 3,
+          "QPSK": 18
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 115,
+        "predictions": {
+          "16APSK": 11,
+          "16QAM": 15,
+          "256QAM": 10,
+          "2FSK": 115,
+          "64QAM": 16,
+          "8PSK": 9,
+          "BPSK": 9,
+          "GMSK": 41,
+          "OFDM": 6,
+          "OOK": 3,
+          "QPSK": 15
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 113,
+        "predictions": {
+          "16APSK": 16,
+          "16QAM": 15,
+          "256QAM": 20,
+          "2FSK": 4,
+          "64QAM": 113,
+          "8PSK": 24,
+          "BPSK": 8,
+          "GMSK": 8,
+          "OFDM": 16,
+          "OOK": 7,
+          "QPSK": 19
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 95,
+        "predictions": {
+          "16APSK": 18,
+          "16QAM": 16,
+          "256QAM": 20,
+          "2FSK": 6,
+          "64QAM": 29,
+          "8PSK": 95,
+          "BPSK": 12,
+          "GMSK": 4,
+          "OFDM": 19,
+          "OOK": 3,
+          "QPSK": 28
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 173,
+        "predictions": {
+          "16APSK": 12,
+          "16QAM": 9,
+          "256QAM": 2,
+          "2FSK": 3,
+          "64QAM": 12,
+          "8PSK": 14,
+          "BPSK": 173,
+          "GMSK": 2,
+          "OFDM": 14,
+          "OOK": 2,
+          "QPSK": 7
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 173,
+        "predictions": {
+          "16APSK": 1,
+          "16QAM": 9,
+          "256QAM": 4,
+          "2FSK": 43,
+          "64QAM": 4,
+          "8PSK": 1,
+          "GMSK": 173,
+          "LoRa": 2,
+          "OOK": 7,
+          "QPSK": 6
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 94,
+        "predictions": {
+          "16APSK": 20,
+          "16QAM": 23,
+          "256QAM": 15,
+          "2FSK": 12,
+          "64QAM": 21,
+          "8PSK": 22,
+          "BPSK": 9,
+          "GMSK": 14,
+          "OFDM": 17,
+          "OOK": 3,
+          "QPSK": 94
+        }
+      }
+    },
+    "-2": {
+      "16QAM": {
+        "count": 250,
+        "correct": 160,
+        "predictions": {
+          "16APSK": 14,
+          "16QAM": 160,
+          "256QAM": 5,
+          "2FSK": 4,
+          "64QAM": 17,
+          "8PSK": 22,
+          "BPSK": 7,
+          "GMSK": 2,
+          "OFDM": 2,
+          "QPSK": 17
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 176,
+        "predictions": {
+          "16APSK": 4,
+          "16QAM": 7,
+          "256QAM": 4,
+          "2FSK": 176,
+          "64QAM": 8,
+          "8PSK": 4,
+          "GMSK": 39,
+          "OOK": 1,
+          "QPSK": 7
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 177,
+        "predictions": {
+          "16APSK": 10,
+          "16QAM": 14,
+          "256QAM": 13,
+          "2FSK": 2,
+          "64QAM": 177,
+          "8PSK": 11,
+          "BPSK": 2,
+          "GMSK": 3,
+          "OFDM": 1,
+          "QPSK": 17
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 153,
+        "predictions": {
+          "16APSK": 12,
+          "16QAM": 14,
+          "256QAM": 11,
+          "2FSK": 9,
+          "64QAM": 19,
+          "8PSK": 153,
+          "BPSK": 6,
+          "GMSK": 1,
+          "QPSK": 25
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 221,
+        "predictions": {
+          "16QAM": 5,
+          "256QAM": 2,
+          "2FSK": 2,
+          "64QAM": 4,
+          "8PSK": 5,
+          "BPSK": 221,
+          "OFDM": 2,
+          "OOK": 4,
+          "QPSK": 5
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 226,
+        "predictions": {
+          "16QAM": 3,
+          "256QAM": 1,
+          "2FSK": 17,
+          "64QAM": 3,
+          "GMSK": 226
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 151,
+        "predictions": {
+          "16APSK": 17,
+          "16QAM": 22,
+          "256QAM": 12,
+          "2FSK": 3,
+          "64QAM": 17,
+          "8PSK": 15,
+          "BPSK": 9,
+          "GMSK": 4,
+          "QPSK": 151
+        }
+      }
+    },
+    "0": {
+      "16QAM": {
+        "count": 250,
+        "correct": 215,
+        "predictions": {
+          "16APSK": 6,
+          "16QAM": 215,
+          "256QAM": 4,
+          "2FSK": 1,
+          "64QAM": 8,
+          "8PSK": 5,
+          "BPSK": 4,
+          "GMSK": 2,
+          "OFDM": 1,
+          "QPSK": 4
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 213,
+        "predictions": {
+          "16QAM": 2,
+          "2FSK": 213,
+          "64QAM": 3,
+          "8PSK": 2,
+          "BPSK": 1,
+          "GMSK": 27,
+          "OFDM": 1,
+          "QPSK": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 221,
+        "predictions": {
+          "16APSK": 5,
+          "16QAM": 6,
+          "256QAM": 4,
+          "2FSK": 1,
+          "64QAM": 221,
+          "8PSK": 5,
+          "BPSK": 2,
+          "OFDM": 1,
+          "OOK": 1,
+          "QPSK": 4
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 210,
+        "predictions": {
+          "16APSK": 8,
+          "16QAM": 4,
+          "256QAM": 4,
+          "64QAM": 12,
+          "8PSK": 210,
+          "BPSK": 2,
+          "GMSK": 3,
+          "OFDM": 1,
+          "QPSK": 6
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 244,
+        "predictions": {
+          "16APSK": 1,
+          "64QAM": 2,
+          "8PSK": 1,
+          "BPSK": 244,
+          "OFDM": 2
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 235,
+        "predictions": {
+          "16QAM": 2,
+          "256QAM": 1,
+          "2FSK": 12,
+          "GMSK": 235
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 214,
+        "predictions": {
+          "16APSK": 5,
+          "16QAM": 5,
+          "256QAM": 2,
+          "2FSK": 1,
+          "64QAM": 8,
+          "8PSK": 12,
+          "BPSK": 2,
+          "OOK": 1,
+          "QPSK": 214
+        }
+      }
+    },
+    "2": {
+      "16QAM": {
+        "count": 250,
+        "correct": 236,
+        "predictions": {
+          "16APSK": 1,
+          "16QAM": 236,
+          "256QAM": 1,
+          "64QAM": 6,
+          "8PSK": 3,
+          "QPSK": 3
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 242,
+        "predictions": {
+          "16APSK": 1,
+          "2FSK": 242,
+          "64QAM": 1,
+          "GMSK": 5,
+          "OFDM": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 242,
+        "predictions": {
+          "16APSK": 1,
+          "16QAM": 2,
+          "64QAM": 242,
+          "8PSK": 1,
+          "BPSK": 1,
+          "QPSK": 3
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 242,
+        "predictions": {
+          "16APSK": 2,
+          "16QAM": 1,
+          "256QAM": 2,
+          "64QAM": 2,
+          "8PSK": 242,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 244,
+        "predictions": {
+          "256QAM": 1,
+          "64QAM": 1,
+          "BPSK": 244,
+          "OFDM": 4
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 242,
+        "predictions": {
+          "16QAM": 1,
+          "2FSK": 7,
+          "GMSK": 242
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 241,
+        "predictions": {
+          "16APSK": 1,
+          "16QAM": 1,
+          "256QAM": 3,
+          "64QAM": 1,
+          "8PSK": 3,
+          "QPSK": 241
+        }
+      }
+    },
+    "4": {
+      "16QAM": {
+        "count": 250,
+        "correct": 246,
+        "predictions": {
+          "16APSK": 2,
+          "16QAM": 246,
+          "8PSK": 2
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 246,
+        "predictions": {
+          "2FSK": 246,
+          "GMSK": 3,
+          "OFDM": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "64QAM": 248,
+          "8PSK": 1,
+          "BPSK": 1
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "16QAM": 1,
+          "8PSK": 248,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "BPSK": 250
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "2FSK": 1,
+          "GMSK": 249
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "256QAM": 1,
+          "64QAM": 1,
+          "QPSK": 248
+        }
+      }
+    },
+    "6": {
+      "16QAM": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "16QAM": 247,
+          "256QAM": 2,
+          "BPSK": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "2FSK": 247,
+          "GMSK": 2,
+          "OFDM": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "64QAM": 249,
+          "OFDM": 1
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "8PSK": 249,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "64QAM": 1,
+          "BPSK": 247,
+          "OFDM": 1,
+          "OOK": 1
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "QPSK": 250
+        }
+      }
+    },
+    "8": {
+      "16QAM": {
+        "count": 250,
+        "correct": 246,
+        "predictions": {
+          "16APSK": 1,
+          "16QAM": 246,
+          "8PSK": 1,
+          "BPSK": 1,
+          "OFDM": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "256QAM": 1,
+          "2FSK": 247,
+          "8PSK": 1,
+          "GMSK": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "16APSK": 1,
+          "64QAM": 248,
+          "QPSK": 1
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "8PSK": 250
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 245,
+        "predictions": {
+          "64QAM": 1,
+          "BPSK": 245,
+          "OFDM": 4
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "2FSK": 1,
+          "GMSK": 249
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "2FSK": 1,
+          "QPSK": 249
+        }
+      }
+    },
+    "10": {
+      "16QAM": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "16QAM": 247,
+          "256QAM": 1,
+          "64QAM": 2
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "2FSK": 248,
+          "64QAM": 1,
+          "OFDM": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "64QAM": 250
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "256QAM": 1,
+          "64QAM": 1,
+          "8PSK": 247,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "BPSK": 248,
+          "OFDM": 1,
+          "OOK": 1
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "QPSK": 250
+        }
+      }
+    },
+    "12": {
+      "16QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "16QAM": 249,
+          "OFDM": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "2FSK": 249,
+          "QPSK": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "64QAM": 250
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "8PSK": 249,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "BPSK": 249,
+          "OFDM": 1
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "16QAM": 1,
+          "256QAM": 1,
+          "64QAM": 1,
+          "QPSK": 247
+        }
+      }
+    },
+    "14": {
+      "16QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "16QAM": 249,
+          "256QAM": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "2FSK": 250
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "64QAM": 250
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "16QAM": 1,
+          "8PSK": 249
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "BPSK": 247,
+          "OFDM": 3
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "QPSK": 250
+        }
+      }
+    },
+    "16": {
+      "16QAM": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "16QAM": 248,
+          "8PSK": 1,
+          "OFDM": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "2FSK": 250
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "16QAM": 1,
+          "64QAM": 249
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "8PSK": 249,
+          "OFDM": 1
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 247,
+        "predictions": {
+          "BPSK": 247,
+          "OFDM": 3
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "QPSK": 250
+        }
+      }
+    },
+    "18": {
+      "16QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "16QAM": 249,
+          "OFDM": 1
+        }
+      },
+      "2FSK": {
+        "count": 250,
+        "correct": 248,
+        "predictions": {
+          "16QAM": 1,
+          "2FSK": 248,
+          "8PSK": 1
+        }
+      },
+      "64QAM": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "64QAM": 249,
+          "QPSK": 1
+        }
+      },
+      "8PSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "8PSK": 250
+        }
+      },
+      "BPSK": {
+        "count": 250,
+        "correct": 249,
+        "predictions": {
+          "BPSK": 249,
+          "OFDM": 1
+        }
+      },
+      "GMSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "GMSK": 250
+        }
+      },
+      "QPSK": {
+        "count": 250,
+        "correct": 250,
+        "predictions": {
+          "QPSK": 250
+        }
+      }
+    }
+  },
+  "gated_test": {
+    "at_or_above_0": {
+      "known_frames": 17500,
+      "accepted_known": 17333,
+      "accepted_correct": 17135,
+      "outside_frames": 12500,
+      "false_accepts": 114
+    },
+    "0": {
+      "known_frames": 1750,
+      "accepted_known": 1661,
+      "accepted_correct": 1530,
+      "outside_frames": 1250,
+      "false_accepts": 86
+    }
+  }
+}

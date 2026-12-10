@@ -1,0 +1,39 @@
+{
+  "model_sha256": "5ec2fd5234376e1402f6659bb1b6353cf3ea6eaa7086588a5e0f86264d1321da",
+  "checks": [
+    {
+      "capture": "cttc_file_1_3.2-6.7s",
+      "expected": "qpsk",
+      "raw": "qpsk",
+      "spectrum": "qpsk"
+    },
+    {
+      "capture": "cttc_file_1_7.4-10.7s",
+      "expected": "qpsk",
+      "raw": "qpsk",
+      "spectrum": "qpsk"
+    },
+    {
+      "capture": "cttc_file_2_3.2-6.7s",
+      "expected": "qpsk",
+      "raw": "qpsk",
+      "spectrum": "qpsk"
+    },
+    {
+      "capture": "cttc_file_2_7.4-10.7s",
+      "expected": "qpsk",
+      "raw": "qpsk",
+      "spectrum": "qpsk"
+    },
+    {
+      "capture": "SJSU 16qam",
+      "expected": "16qam",
+      "raw": "16qam"
+    },
+    {
+      "capture": "SJSU 64qam",
+      "expected": "64qam",
+      "raw": "64qam"
+    }
+  ]
+}

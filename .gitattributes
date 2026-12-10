@@ -13,3 +13,6 @@ data/**/*.bin filter=lfs diff=lfs merge=lfs -text
 data/**/*.cf32 filter=lfs diff=lfs merge=lfs -text
 data/demo/wideband_*.sigmf-data filter=lfs diff=lfs merge=lfs -text
 data/demo/pulse_*.sigmf-data -text
+*.joblib filter=lfs diff=lfs merge=lfs -text
+output/**/*.cf32 filter=lfs diff=lfs merge=lfs -text
+*.sh text eol=lf

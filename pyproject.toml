@@ -27,8 +27,12 @@ test = [
 ui = [
     "h5py>=3.10.0",
     "matplotlib>=3.8.0",
+    "PyQt6>=6.5",
+    "pyqtgraph>=0.13",
 ]
 classification = ["scikit-learn>=1.9,<1.10", "joblib>=1.4"]
+# The over-the-air demo checkpoint embeds a TorchScript network.
+ota = ["torch>=2.2"]
 sib1 = ["pycrate>=0.8.1,<0.9"]
 
 [project.scripts]

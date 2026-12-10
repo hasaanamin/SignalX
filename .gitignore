@@ -13,7 +13,24 @@ htmlcov/
 # Generated builds, experiments, reports and archived copies
 /build/
 /dist/
-/output/
+/output/*
+# Runtime artifacts the demo and receivers load (kept in the repository)
+!/output/waveform_classifier/
+/output/waveform_classifier/*
+!/output/waveform_classifier/positive_snr_release/
+!/output/waveform_classifier/qualified_routes/
+/output/waveform_classifier/qualified_routes/features.npz
+/output/waveform_classifier/qualified_routes/predictions.jsonl
+!/output/ota_retrain/
+/output/ota_retrain/*
+!/output/ota_retrain/ota_only_improved/
+!/output/realtime_targets_20261118/
+/output/realtime_targets_20261118/*
+!/output/realtime_targets_20261118/idle_host/
+!/output/srsran-pss/
+/output/srsran-pss/*.obj
+/output/srsran-pss/*.lib
+/output/srsran-pss/*.exp
 /tmp/
 /audit_evidence/
 /audit_verification/

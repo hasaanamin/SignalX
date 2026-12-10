@@ -1,0 +1,274 @@
+{
+  "source": "https://github.com/ANDROComputationalSolutions/RadarCommDataset",
+  "attribution": "ANDRO Computational Solutions, LLC (CC BY-NC-SA 4.0)",
+  "sample_rate_hz": 10000000,
+  "raw_frames": 12288,
+  "training_transmit_gains_db": [
+    4,
+    12,
+    20,
+    28
+  ],
+  "validation_transmit_gains_db": [
+    8,
+    24
+  ],
+  "thresholds": {
+    "bpsk": 0.8600000000000003,
+    "other": 0.5
+  },
+  "test": [
+    {
+      "modulation": "AM-DSB",
+      "signal": "AM radio",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "defer": 24,
+        "other": 232
+      }
+    },
+    {
+      "modulation": "AM-DSB",
+      "signal": "AM radio",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 255,
+        "defer": 1
+      }
+    },
+    {
+      "modulation": "AM-DSB",
+      "signal": "AM radio",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "AM-SSB",
+      "signal": "AM radio",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "AM-SSB",
+      "signal": "AM radio",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 253,
+        "defer": 3
+      }
+    },
+    {
+      "modulation": "AM-SSB",
+      "signal": "AM radio",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "ASK",
+      "signal": "short-range",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 251,
+        "defer": 5
+      }
+    },
+    {
+      "modulation": "ASK",
+      "signal": "short-range",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "ASK",
+      "signal": "short-range",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "BPSK",
+      "signal": "SATCOM",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "bpsk": 256
+      }
+    },
+    {
+      "modulation": "BPSK",
+      "signal": "SATCOM",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "bpsk": 255,
+        "defer": 1
+      }
+    },
+    {
+      "modulation": "BPSK",
+      "signal": "SATCOM",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "bpsk": 248,
+        "defer": 8
+      }
+    },
+    {
+      "modulation": "FMCW",
+      "signal": "Radar Altimeter",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "FMCW",
+      "signal": "Radar Altimeter",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "FMCW",
+      "signal": "Radar Altimeter",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Air-Ground-MTI",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "defer": 51,
+        "other": 205
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Air-Ground-MTI",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 201,
+        "defer": 55
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Air-Ground-MTI",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 190,
+        "defer": 66
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-detection",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-detection",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-detection",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-range",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-range",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-range",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Ground mapping",
+      "tx_gain_db": 0,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Ground mapping",
+      "tx_gain_db": 16,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Ground mapping",
+      "tx_gain_db": 32,
+      "frames": 256,
+      "predictions": {
+        "other": 256
+      }
+    }
+  ]
+}

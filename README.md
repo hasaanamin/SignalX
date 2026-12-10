@@ -163,8 +163,14 @@ git lfs pull
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 pip install --upgrade pip setuptools wheel
-pip install -e .[test,ui]
+pip install -e ".[test,ui,classification,sib1]"
+pip install torch   # needed by the over-the-air demo checkpoint
 ```
+
+The trained checkpoints, demo recordings and validation evidence the demo loads are
+stored in the repository through Git LFS. Launch the demo with `run_signalx_demo.bat`
+(Windows) or `./run_signalx_demo.sh` (Linux). To run on a Raspberry Pi with a
+PlutoSDR or AD9363 receiver, follow [RASPBERRY_PI.md](RASPBERRY_PI.md).
 
 ### 7.2 Launching the Live Functional Studio
 ```bash

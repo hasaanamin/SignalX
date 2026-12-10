@@ -1,0 +1,16 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.5",
+    "core:sample_rate": 30720000,
+    "core:recorder": "SignalX",
+    "core:description": "PlutoSDR OTA LTE Band 28, full-band SIB1 replay"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:global_index": 0
+    }
+  ],
+  "annotations": []
+}

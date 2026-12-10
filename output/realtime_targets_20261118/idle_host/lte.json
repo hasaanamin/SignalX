@@ -1,0 +1,936 @@
+{
+  "scope": "file source/runner + LTE synchronization/PBCH/MIB; no generic features",
+  "first_blocks_sequence_latency_processing_ms": [
+    [
+      0,
+      6.611767,
+      4.838799999561161
+    ],
+    [
+      1,
+      15.011333,
+      13.936900009866804
+    ],
+    [
+      2,
+      15.2789,
+      8.491299988236278
+    ],
+    [
+      3,
+      8.728667,
+      1.6434999997727573
+    ],
+    [
+      4,
+      4.274733,
+      3.1913999700918794
+    ],
+    [
+      5,
+      2.1787,
+      1.579499978106469
+    ],
+    [
+      6,
+      2.552067,
+      1.2325000134296715
+    ],
+    [
+      7,
+      3.233733,
+      2.042399952188134
+    ],
+    [
+      8,
+      3.4607,
+      2.2252999478951097
+    ],
+    [
+      9,
+      3.899067,
+      3.0900000128895044
+    ],
+    [
+      10,
+      2.805433,
+      1.931800041347742
+    ],
+    [
+      11,
+      2.7771,
+      1.7271999968215823
+    ],
+    [
+      12,
+      3.003567,
+      1.7405999824404716
+    ],
+    [
+      13,
+      1.615733,
+      0.9594999719411135
+    ],
+    [
+      14,
+      4.4609,
+      3.4682999830693007
+    ],
+    [
+      15,
+      2.401467,
+      1.62240001372993
+    ],
+    [
+      16,
+      1.907833,
+      1.1300999904051423
+    ],
+    [
+      17,
+      2.2945,
+      1.6177999787032604
+    ],
+    [
+      18,
+      4.757067,
+      3.724200010765344
+    ],
+    [
+      19,
+      1.806033,
+      0.9141000336967409
+    ],
+    [
+      20,
+      2.6101,
+      1.7115999944508076
+    ],
+    [
+      21,
+      3.552767,
+      2.567000046838075
+    ],
+    [
+      22,
+      2.827933,
+      1.6522000078111887
+    ],
+    [
+      23,
+      4.5521,
+      3.6864999565295875
+    ],
+    [
+      24,
+      2.440467,
+      1.5700999647378922
+    ],
+    [
+      25,
+      3.495933,
+      2.5118000339716673
+    ],
+    [
+      26,
+      2.1854,
+      1.121699984651059
+    ],
+    [
+      27,
+      2.842967,
+      2.051600022241473
+    ],
+    [
+      28,
+      5.577433,
+      4.557300009764731
+    ],
+    [
+      29,
+      2.4641,
+      1.5920000150799751
+    ],
+    [
+      30,
+      2.308367,
+      1.3801000313833356
+    ],
+    [
+      31,
+      3.372433,
+      2.2846999927423894
+    ],
+    [
+      32,
+      5.8995,
+      5.021399992983788
+    ],
+    [
+      33,
+      2.384667,
+      1.4915000065229833
+    ],
+    [
+      34,
+      3.701633,
+      2.646900014951825
+    ],
+    [
+      35,
+      2.7901,
+      1.990899967495352
+    ],
+    [
+      36,
+      2.859667,
+      1.9299000268802047
+    ],
+    [
+      37,
+      3.696133,
+      2.724300022237003
+    ],
+    [
+      38,
+      3.1702,
+      2.3089000023901463
+    ],
+    [
+      39,
+      3.086567,
+      2.2319999989122152
+    ],
+    [
+      40,
+      1.635233,
+      0.9360000258311629
+    ],
+    [
+      41,
+      2.5623,
+      1.5978000010363758
+    ],
+    [
+      42,
+      4.411567,
+      3.581400029361248
+    ],
+    [
+      43,
+      1.583833,
+      1.0078000486828387
+    ],
+    [
+      44,
+      2.4115,
+      1.6821000026538968
+    ],
+    [
+      45,
+      2.278667,
+      1.6802999889478087
+    ],
+    [
+      46,
+      2.939733,
+      1.7509000026620924
+    ],
+    [
+      47,
+      5.3977,
+      4.130899964366108
+    ],
+    [
+      48,
+      2.457567,
+      1.5311000170186162
+    ],
+    [
+      49,
+      3.336533,
+      2.3394000018015504
+    ],
+    [
+      50,
+      2.0091,
+      1.2645000242628157
+    ],
+    [
+      51,
+      4.781267,
+      4.144800011999905
+    ],
+    [
+      52,
+      2.982833,
+      2.1102000027894974
+    ],
+    [
+      53,
+      3.4215,
+      2.3868000134825706
+    ],
+    [
+      54,
+      2.266667,
+      1.3768000062555075
+    ],
+    [
+      55,
+      3.781633,
+      2.6792000280693173
+    ],
+    [
+      56,
+      5.8165,
+      4.743299970868975
+    ],
+    [
+      57,
+      2.033667,
+      0.944600033108145
+    ],
+    [
+      58,
+      2.501133,
+      1.824699982535094
+    ],
+    [
+      59,
+      3.3867,
+      2.3427000269293785
+    ],
+    [
+      60,
+      2.399067,
+      1.3211999903433025
+    ],
+    [
+      61,
+      4.671233,
+      3.473999968264252
+    ],
+    [
+      62,
+      3.0453,
+      2.2622999968007207
+    ],
+    [
+      63,
+      3.703367,
+      2.351699979044497
+    ],
+    [
+      64,
+      2.718333,
+      1.4049999881535769
+    ],
+    [
+      65,
+      6.0374,
+      4.907499998807907
+    ],
+    [
+      66,
+      3.377567,
+      2.2364999749697745
+    ],
+    [
+      67,
+      2.729433,
+      1.498199999332428
+    ],
+    [
+      68,
+      3.5504,
+      2.158900024369359
+    ],
+    [
+      69,
+      2.188767,
+      1.4688000082969666
+    ],
+    [
+      70,
+      6.471033,
+      5.173599987756461
+    ],
+    [
+      71,
+      2.1379,
+      1.3901999918743968
+    ],
+    [
+      72,
+      2.932967,
+      1.9774000393226743
+    ],
+    [
+      73,
+      2.659533,
+      1.7310000257566571
+    ],
+    [
+      74,
+      3.173,
+      1.140100008342415
+    ],
+    [
+      75,
+      5.160267,
+      4.014400008600205
+    ],
+    [
+      76,
+      2.611733,
+      1.9170999876223505
+    ],
+    [
+      77,
+      2.3759,
+      1.400300010573119
+    ],
+    [
+      78,
+      3.466167,
+      1.9323999877087772
+    ],
+    [
+      79,
+      5.505333,
+      4.370999988168478
+    ],
+    [
+      80,
+      3.6675,
+      2.39129998954013
+    ],
+    [
+      81,
+      2.671867,
+      1.5580999897792935
+    ],
+    [
+      82,
+      3.763933,
+      2.71129998145625
+    ],
+    [
+      83,
+      3.8227,
+      2.478000009432435
+    ],
+    [
+      84,
+      4.955567,
+      4.061099956743419
+    ],
+    [
+      85,
+      3.746633,
+      2.794099971652031
+    ],
+    [
+      86,
+      3.6501,
+      2.4350000312551856
+    ],
+    [
+      87,
+      3.330667,
+      2.3187000188045204
+    ],
+    [
+      88,
+      2.490833,
+      1.3263000291772187
+    ],
+    [
+      89,
+      4.9335,
+      4.207300022244453
+    ],
+    [
+      90,
+      2.912267,
+      1.8515000119805336
+    ],
+    [
+      91,
+      1.816533,
+      0.9814000222831964
+    ],
+    [
+      92,
+      2.9471,
+      1.7192999948747456
+    ],
+    [
+      93,
+      4.336267,
+      3.6735000321641564
+    ],
+    [
+      94,
+      2.164633,
+      1.2711999588645995
+    ],
+    [
+      95,
+      2.2672,
+      1.5167000237852335
+    ],
+    [
+      96,
+      2.704767,
+      1.7300999606959522
+    ],
+    [
+      97,
+      2.399933,
+      1.5974999987520278
+    ],
+    [
+      98,
+      5.6097,
+      4.393300041556358
+    ],
+    [
+      99,
+      3.395067,
+      2.544499991927296
+    ],
+    [
+      100,
+      4.423133,
+      2.769599959719926
+    ],
+    [
+      101,
+      2.7586,
+      1.5871000359766185
+    ],
+    [
+      102,
+      4.484367,
+      2.9617000254802406
+    ],
+    [
+      103,
+      6.798933,
+      5.560100020375103
+    ],
+    [
+      104,
+      4.2024,
+      2.847699972335249
+    ],
+    [
+      105,
+      2.611267,
+      1.7182999872602522
+    ],
+    [
+      106,
+      5.189933,
+      3.3245999948121607
+    ],
+    [
+      107,
+      7.1192,
+      5.613500019535422
+    ],
+    [
+      108,
+      2.551667,
+      1.5230000135488808
+    ],
+    [
+      109,
+      4.294633,
+      3.035200003068894
+    ],
+    [
+      110,
+      4.1909,
+      2.9696000274270773
+    ],
+    [
+      111,
+      4.443867,
+      3.029499959666282
+    ],
+    [
+      112,
+      6.314933,
+      4.869399999734014
+    ],
+    [
+      113,
+      3.6886,
+      2.73060001200065
+    ],
+    [
+      114,
+      3.924267,
+      2.8581999940797687
+    ],
+    [
+      115,
+      3.179333,
+      1.8899000133387744
+    ],
+    [
+      116,
+      4.7325,
+      3.539099998306483
+    ],
+    [
+      117,
+      6.396367,
+      5.648099991958588
+    ],
+    [
+      118,
+      1.914533,
+      1.0334000107832253
+    ],
+    [
+      119,
+      4.9099,
+      3.049399994779378
+    ],
+    [
+      120,
+      4.847667,
+      2.9310000245459378
+    ],
+    [
+      121,
+      4.606333,
+      3.0261999927461147
+    ],
+    [
+      122,
+      5.9494,
+      4.307799972593784
+    ],
+    [
+      123,
+      5.453667,
+      3.999500011559576
+    ],
+    [
+      124,
+      4.836133,
+      3.1273000058718026
+    ],
+    [
+      125,
+      4.4992,
+      2.586000016890466
+    ],
+    [
+      126,
+      8.426967,
+      6.366599991451949
+    ],
+    [
+      127,
+      3.452733,
+      2.4930000072345138
+    ]
+  ],
+  "profile": "low_snr",
+  "scheduled": true,
+  "sample_rate_hz": 1920000.0,
+  "block_size": 16384,
+  "source_backend": "process",
+  "pin_primary_host": false,
+  "priority_class": "high",
+  "acquisition_scheduling": {
+    "performance": {
+      "requested": true,
+      "applied": true,
+      "scope_released": true,
+      "restored": true,
+      "preferred_cpus": [
+        0
+      ],
+      "preferred_core_cpus": [
+        0,
+        1
+      ],
+      "affinity_restored": true,
+      "thread_qos_applied": true,
+      "thread_relative_priority": null,
+      "thread_priority_restored": true
+    },
+    "realtime": {
+      "requested": true,
+      "applied": true,
+      "scope_released": true,
+      "restored": true,
+      "task": "Pro Audio",
+      "error": null,
+      "priority": 2
+    }
+  },
+  "source_startup_seconds": 0.578690700000152,
+  "sub10ms_lossless_passed": false,
+  "flush_seconds": 0.0001373999984934926,
+  "eof_tail_latency_ms": 85.0495,
+  "last_input_scheduled_monotonic_ns": 486605127287700,
+  "execution": {
+    "backend": "numba",
+    "numba_version": "0.67.0",
+    "active_kernel_threads": 1,
+    "numba_pool_capacity": 12,
+    "parallel": false,
+    "dynamic_queue_scaling": false,
+    "threading_layer": null,
+    "sync_backend": "numba",
+    "search_backend": "bounded",
+    "fft_workers": 1,
+    "blind_fft_backend": "fftw",
+    "blind_fft_dispatch": "numba-row-loop",
+    "blind_prefilter": "bounded_subspace_v1",
+    "decode_cadence": "bch_block",
+    "bch_hypotheses": "native_batch"
+  },
+  "initialization_seconds": 18.8754788999795,
+  "scoring_backend": "precomputed",
+  "validation_setup_seconds": 16.673153700015973,
+  "scoring_seconds": 1.6553451865329407,
+  "receiver_processing_ms_percentiles": [
+    2.462649979861453,
+    5.8413249789737165,
+    6.768935025320389,
+    8.439400000497699
+  ],
+  "stage_timing": {
+    "synchronization": {
+      "calls": 281250,
+      "seconds": 114.14586919808062,
+      "maximum_seconds": 0.010402200045064092
+    },
+    "pbch_decode": {
+      "calls": 17026,
+      "seconds": 38.67738900578115,
+      "maximum_seconds": 0.006003499962389469
+    }
+  },
+  "synchronization_correct": true,
+  "sync_timing_error_samples_percentiles": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "sync_frequency_error_hz_percentiles": [
+    345.0,
+    955.0,
+    1255.0,
+    1755.0
+  ],
+  "queue_capacity": 16,
+  "lateness_budget_s": 0.01,
+  "dsp_wait": "block",
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "python": "3.14.7",
+    "process_cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "numpy": "2.5.2",
+    "scipy": "1.18.0",
+    "memory_available_bytes": 586780672,
+    "openblas_threads": null,
+    "logical_cpus": 12,
+    "physical_cpus": 10
+  },
+  "elapsed_seconds": 600.6638077999814,
+  "consumed_samples": 1152000000,
+  "total_samples": 1152000000,
+  "acquisition_fraction": 1.0,
+  "sample_accounting_balanced": true,
+  "acquisition_passed": true,
+  "latency_ms_percentiles": [
+    3.29,
+    6.38,
+    7.86
+  ],
+  "latency_tail_ms_percentiles": [
+    3.7687665,
+    7.27343325,
+    8.291078650000005
+  ],
+  "latency_statistics": {
+    "scope": "whole_run",
+    "observations": 70313,
+    "resolution_ms": 0.01,
+    "limit_ms": 100.0,
+    "overflow_observations": 0,
+    "rounding": "upper bucket edge; overflow uses whole-run maximum"
+  },
+  "max_latency_ms": 17.268267,
+  "latency_scope": "whole-run percentiles (conservative 0.01-ms buckets); max whole run",
+  "processing_ms_percentiles": [
+    2.488150028511882,
+    5.897575014387257,
+    6.832969991955906,
+    8.518999966327101
+  ],
+  "latency_gate_passed": true,
+  "latency_limits_ms": {
+    "p99": 50,
+    "maximum": 100
+  },
+  "results": {
+    "sync_observations": 119983,
+    "confirmed_observations": 119982,
+    "wrong_confirmed_pci": 0,
+    "sync_outside_timing_tolerance": 0,
+    "mibs": 15000,
+    "verified_mibs": 15000
+  },
+  "expected_pbch_frames": 60000,
+  "missing_verified_mibs": 45000,
+  "expected_bch_blocks": 15000,
+  "verified_bch_blocks": 15000,
+  "missing_bch_blocks": 0,
+  "protocol_results_correct": true,
+  "protocol_all_frames_passed": false,
+  "decoding_bch_blocks_passed": true,
+  "processing_eligible_samples": 1152000000,
+  "processing_acquisition_passed": true,
+  "realtime_decoding_passed": true,
+  "realtime_decoding_scope": "Excludes ONLY synthetic source expiry. Requires zero acquisition queue loss, p99<=50/max<=100 ms including synchronization AND PBCH/MIB, correct sync timing/PCI, at least one verified MIB in every 40-ms BCH block, and cleanup. Legacy every-frame gate remains unchanged.",
+  "acceptance_scope": "strict lossless samples/latency AND every PBCH frame; frame CRC failures are distinct from queue/job loss",
+  "runner": {
+    "state": "CLOSED",
+    "terminal_reason": "eof",
+    "read_samples": 1152000000,
+    "admitted_samples": 1152000000,
+    "queue_dropped_samples": 0,
+    "unaccepted_cancelled_samples": 0,
+    "processed_samples": 1152000000,
+    "failed_samples": 0,
+    "cancelled_samples": 0,
+    "queued_samples": 0,
+    "in_flight_samples": 0,
+    "outstanding_deliveries": 0,
+    "peak_outstanding": 2,
+    "read_timeouts": 0,
+    "trailing_lost_samples": 0,
+    "trailing_unknown_loss": false,
+    "reader_alive": false,
+    "error": null,
+    "unaccepted_failed_samples": 0
+  },
+  "replay": {
+    "total_samples": 1152000000,
+    "read_samples": 1152000000,
+    "returned_samples": 1152000000,
+    "expired_samples": 0,
+    "unread_samples": 0,
+    "pending_samples": 0,
+    "trailing_lost_samples": 0,
+    "trailing_unknown_loss": false,
+    "source_epoch": 0,
+    "finished": true,
+    "cancelled": false,
+    "max_lateness_ns": 9273733
+  },
+  "receiver": {
+    "state": "SYNCHRONIZED",
+    "pci": 42,
+    "epoch": 0,
+    "profile_id": "lte_sync_8c1561a63f1d2690a6c5",
+    "input_rate_hz": 1920000.0,
+    "processing_rate_hz": 1920000,
+    "received_input_end": 1152000000,
+    "prepared_input_end": 1152000000,
+    "processed_samples": 1152000000,
+    "retained_processing_samples": 29100,
+    "retained_resampler_samples": 0,
+    "candidate_cells": 1,
+    "discontinuities": 0,
+    "retained_search_power_samples": 0,
+    "retained_search_power_bytes": 0,
+    "search_power_allocation_bytes": 9320416,
+    "search_group_power_allocation_bytes": 1997232,
+    "dense_search_fallbacks": 1,
+    "tone_rejected_search_chunks": 0,
+    "search_workspace_bytes": 5648568,
+    "refined_blind_windows": 0,
+    "possible_blind_windows": 0,
+    "lock_losses": 0,
+    "observations": 119983,
+    "blind_searches": 3,
+    "tracking_searches": 281240,
+    "frequency_hypotheses": 9,
+    "finished": true,
+    "broadcast_profile_id": "lte_broadcast_3bda9029ad1c3740738b",
+    "pbch_attempted_frames": 17026,
+    "pbch_decoded_frames": 15000,
+    "decode_cadence": "bch_block",
+    "decoded_repetitions_avoided": 42974,
+    "retained_broadcast_samples": 62400,
+    "pending_broadcast_frames": 0,
+    "retained_bch_frames": 2
+  },
+  "errors": [],
+  "passed": true,
+  "performance_qos": {
+    "requested": true,
+    "applied": true,
+    "scope_released": true,
+    "restored": true,
+    "preferred_cpus": [
+      2
+    ],
+    "preferred_core_cpus": [
+      2,
+      3
+    ],
+    "affinity_restored": true,
+    "thread_qos_applied": true,
+    "thread_relative_priority": 2,
+    "thread_priority_restored": true
+  },
+  "realtime_scheduling": {
+    "requested": true,
+    "applied": true,
+    "scope_released": true,
+    "restored": true,
+    "task": "Pro Audio",
+    "error": null,
+    "priority": 1
+  },
+  "dsp_scheduling": "mmcss",
+  "smt_reservation": {
+    "requested": false,
+    "applied": false,
+    "cpus": [],
+    "reason": "disabled",
+    "stopped": true,
+    "affinity_restored": true,
+    "error": null,
+    "worker_policy": null
+  },
+  "strict_1920_passed": true,
+  "legacy_every_frame_passed": false
+}

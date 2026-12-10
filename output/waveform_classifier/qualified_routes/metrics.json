@@ -1,0 +1,465 @@
+{
+  "seed": 20261122,
+  "selected_routes": [
+    "bpsk",
+    "qpsk",
+    "8psk",
+    "16qam",
+    "2fsk",
+    "gmsk"
+  ],
+  "passed": true,
+  "original_model_sha256": "fbafb301f897f338e1aa4e164932ea6a362a3852b0645f3571da7166b779d3d4",
+  "evaluation_manifest_sha256": "cfa0ced5b7bb056ebcc8ba046f93652f3ae492d65440ca51667d8fabcbd33e82",
+  "validation": {
+    "windows": 2839,
+    "closed_accuracy": 0.9466754443712969,
+    "closed_macro_f1": 0.9506772452254835,
+    "high_snr_accuracy": 0.9930875576036866,
+    "high_snr_coverage": 0.8525345622119815,
+    "high_snr_precision": 1.0,
+    "high_snr_by_class": {
+      "bpsk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "qpsk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "8psk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "16qam": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "64qam": {
+        "precision": 0.0,
+        "coverage": 0.0,
+        "correct_route_rate": 0.0,
+        "accepted_predictions": 0,
+        "high_snr_windows": 124
+      },
+      "2fsk": {
+        "precision": 1.0,
+        "coverage": 0.9758064516129032,
+        "correct_route_rate": 0.9758064516129032,
+        "accepted_predictions": 121,
+        "high_snr_windows": 124
+      },
+      "gmsk": {
+        "precision": 1.0,
+        "coverage": 0.9919354838709677,
+        "correct_route_rate": 0.9919354838709677,
+        "accepted_predictions": 123,
+        "high_snr_windows": 124
+      }
+    },
+    "high_snr_confusion_labels": [
+      "bpsk",
+      "qpsk",
+      "8psk",
+      "16qam",
+      "64qam",
+      "2fsk",
+      "gmsk",
+      "other"
+    ],
+    "high_snr_confusion": [
+      [
+        124,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        124,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        124,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        124,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        122,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        121,
+        0,
+        3
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        123,
+        1
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "per_snr": {
+      "-5": {
+        "accuracy": 0.7788018433179723,
+        "coverage": 0.663594470046083
+      },
+      "0": {
+        "accuracy": 0.8894009216589862,
+        "coverage": 0.7649769585253456
+      },
+      "5": {
+        "accuracy": 0.9861751152073732,
+        "coverage": 0.8248847926267281
+      },
+      "10": {
+        "accuracy": 1.0,
+        "coverage": 0.8571428571428571
+      },
+      "15": {
+        "accuracy": 0.9953917050691244,
+        "coverage": 0.8525345622119815
+      },
+      "20": {
+        "accuracy": 0.9861751152073732,
+        "coverage": 0.847926267281106
+      },
+      "25": {
+        "accuracy": 0.9907834101382489,
+        "coverage": 0.8525345622119815
+      }
+    },
+    "controls": {
+      "256qam": {
+        "windows": 160,
+        "false_acceptance": 0.00625
+      },
+      "2msk": {
+        "windows": 160,
+        "false_acceptance": 0.025
+      },
+      "4fsk": {
+        "windows": 160,
+        "false_acceptance": 0.0375
+      },
+      "4gfsk": {
+        "windows": 160,
+        "false_acceptance": 0.01875
+      },
+      "am": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "mixed": {
+        "windows": 160,
+        "false_acceptance": 0.0125
+      },
+      "noise": {
+        "windows": 40,
+        "false_acceptance": 0.0
+      },
+      "ofdm-64": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "tone": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      }
+    },
+    "control_false_acceptance": 0.012121212121212121,
+    "adjacent_gate": true,
+    "adjacent_passed": true,
+    "passed": false
+  },
+  "test": {
+    "windows": 2999,
+    "closed_accuracy": 0.9427254772876893,
+    "closed_macro_f1": 0.9489117001907568,
+    "high_snr_accuracy": 0.9850230414746544,
+    "high_snr_coverage": 0.847926267281106,
+    "high_snr_precision": 1.0,
+    "high_snr_by_class": {
+      "bpsk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "qpsk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "8psk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "16qam": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "64qam": {
+        "precision": 0.0,
+        "coverage": 0.0,
+        "correct_route_rate": 0.0,
+        "accepted_predictions": 0,
+        "high_snr_windows": 124
+      },
+      "2fsk": {
+        "precision": 1.0,
+        "coverage": 1.0,
+        "correct_route_rate": 1.0,
+        "accepted_predictions": 124,
+        "high_snr_windows": 124
+      },
+      "gmsk": {
+        "precision": 1.0,
+        "coverage": 0.9354838709677419,
+        "correct_route_rate": 0.9354838709677419,
+        "accepted_predictions": 116,
+        "high_snr_windows": 124
+      }
+    },
+    "high_snr_confusion_labels": [
+      "bpsk",
+      "qpsk",
+      "8psk",
+      "16qam",
+      "64qam",
+      "2fsk",
+      "gmsk",
+      "other"
+    ],
+    "high_snr_confusion": [
+      [
+        124,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        124,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        124,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        124,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        116,
+        0,
+        0,
+        8
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        124,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        119,
+        5
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "per_snr": {
+      "-5": {
+        "accuracy": 0.7880184331797235,
+        "coverage": 0.6036866359447005
+      },
+      "0": {
+        "accuracy": 0.8847926267281107,
+        "coverage": 0.7511520737327189
+      },
+      "5": {
+        "accuracy": 0.9861751152073732,
+        "coverage": 0.8387096774193549
+      },
+      "10": {
+        "accuracy": 0.9769585253456221,
+        "coverage": 0.847926267281106
+      },
+      "15": {
+        "accuracy": 0.9907834101382489,
+        "coverage": 0.847926267281106
+      },
+      "20": {
+        "accuracy": 0.9861751152073732,
+        "coverage": 0.847926267281106
+      },
+      "25": {
+        "accuracy": 0.9861751152073732,
+        "coverage": 0.847926267281106
+      }
+    },
+    "controls": {
+      "256qam": {
+        "windows": 160,
+        "false_acceptance": 0.025
+      },
+      "2msk": {
+        "windows": 160,
+        "false_acceptance": 0.05625
+      },
+      "4fsk": {
+        "windows": 160,
+        "false_acceptance": 0.08125
+      },
+      "4gfsk": {
+        "windows": 160,
+        "false_acceptance": 0.0625
+      },
+      "am": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "mixed": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "noise": {
+        "windows": 40,
+        "false_acceptance": 0.0
+      },
+      "ofdm-128": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "ofdm-64": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      },
+      "tone": {
+        "windows": 160,
+        "false_acceptance": 0.0
+      }
+    },
+    "control_false_acceptance": 0.024324324324324326,
+    "adjacent_gate": true,
+    "adjacent_passed": true,
+    "passed": false
+  },
+  "qualified_model_sha256": "adffd4a796a7f59735a95ff956d53a7dd0826efd9c4862d0e2fe9697f16eca2e"
+}
