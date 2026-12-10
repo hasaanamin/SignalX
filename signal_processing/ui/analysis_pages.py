@@ -2,14 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Thread
 
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
@@ -28,7 +26,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from signal_processing.capture.iq_recording import IQRecorder
 from signal_processing.ui import signal_analysis as analysis
 
 _CYAN = "#58dddc"
@@ -121,15 +118,11 @@ class _AnalysisPage(QWidget):
 
 
 class PulseAnalysisPage(_AnalysisPage):
-    def __init__(self, make_plot, wideband):
+    def __init__(self, make_plot):
         super().__init__()
         self._capture = self._analysis = None
         layout = self._body()
         inputs = QHBoxLayout()
-        demo = QPushButton("Pulse demo")
-        open_file = QPushButton("Open IQ…")
-        snapshot = QPushButton("Use Wideband")
-        snapshot.setToolTip("Measure the current Wideband IQ snapshot")
         self.auto = QCheckBox("Auto threshold")
         self.auto.setChecked(True)
         self.threshold = QDoubleSpinBox()
@@ -146,13 +139,11 @@ class PulseAnalysisPage(_AnalysisPage):
         self.minimum.setToolTip("Minimum detected pulse width in microseconds")
         self.run = QPushButton("Detect pulses")
         self.run.setEnabled(False)
-        for widget in (demo, open_file, snapshot):
-            inputs.addWidget(widget)
         inputs.addStretch()
         for widget in (self.auto, self.threshold, QLabel("Min width"), self.minimum, self.run):
             inputs.addWidget(widget)
         layout.addLayout(inputs)
-        self.status.setText("Open a recording, load a Wideband snapshot, or try the pulse demo.")
+        self.status.setText("Send a waterfall selection from Deep Analysis to measure its pulses.")
         layout.addWidget(self.status)
 
         overview = _plot(make_plot, "Detection envelope", "Time in observation (ms)", "dBFS")
@@ -192,29 +183,25 @@ class PulseAnalysisPage(_AnalysisPage):
         self.table.setMinimumHeight(100)
         layout.addWidget(self.table, 2)
 
-        demo.clicked.connect(lambda: self._load(analysis.pulse_demo))
-        open_file.clicked.connect(lambda: self._choose_file(self._load))
-        snapshot.clicked.connect(lambda: self._load(wideband.analysis_capture))
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
-        self.run.clicked.connect(lambda: self._load(lambda: self._capture))
+        self.run.clicked.connect(lambda: self.show_capture(self._capture))
         self.table.currentCellChanged.connect(self._pick_pulse)
 
     def show_capture(self, capture):
-        self._load(lambda: capture)
-
-    def _load(self, source):
         self._discard("pulse")
+        self._capture = capture
+        self._analysis = None
+        self.run.setEnabled(True)
+        self.table.setRowCount(0)
+        self.overview.clear()
+        self.threshold_line.hide()
+        self.highlight.hide()
+        for curve in self.detail_curves:
+            curve.clear()
         threshold = None if self.auto.isChecked() else self.threshold.value()
         minimum = self.minimum.value()
-
-        def task():
-            capture = source()
-            if capture is None:
-                raise ValueError("Load an IQ source in Wideband or wait for Pluto samples to arrive.")
-            return analysis.analyze_pulses(capture, minimum, threshold)
-
         self.status.setText("Measuring pulse envelope and timing…")
-        self._submit("detection", task, self._display)
+        self._submit("detection", lambda: analysis.analyze_pulses(capture, minimum, threshold), self._display)
 
     def _display(self, result):
         self._discard("pulse")
@@ -279,18 +266,16 @@ class PulseAnalysisPage(_AnalysisPage):
 class DeepAnalysisPage(_AnalysisPage):
     selectionReady = pyqtSignal(object)
 
-    def __init__(self, make_plot, wideband):
+    def __init__(self, make_plot):
         super().__init__()
-        self._wideband = wideband
-        self._capture = self._selection = self._recorder = None
+        self._capture = self._selection = None
         self._viewport = None
         layout = self._body()
         files = QHBoxLayout()
-        open_file = QPushButton("Open IQ…")
-        demo = QPushButton("Pulse demo")
-        snapshot = QPushButton("Wideband snapshot")
-        for button in (open_file, demo, snapshot):
-            files.addWidget(button)
+        self.open_recording = QPushButton("Select recording…")
+        self.open_demo = QPushButton("Open pulse demo recording")
+        files.addWidget(self.open_recording)
+        files.addWidget(self.open_demo)
         files.addStretch()
         self.zoom_selection = QPushButton("Zoom to selection")
         self.reset_zoom = QPushButton("Reset zoom")
@@ -299,27 +284,7 @@ class DeepAnalysisPage(_AnalysisPage):
             files.addWidget(button)
         layout.addLayout(files)
 
-        recording = QHBoxLayout()
-        self.record_source = QComboBox()
-        self.record_source.setAccessibleName("IQ recording source")
-        self.record_source.addItem("Pluto SDR", "pluto")
-        self.record_source.addItem("Pulsed demo stream", "demo")
-        self.connect_pluto = QPushButton("Connect Pluto…")
-        self.seconds = QDoubleSpinBox()
-        self.seconds.setAccessibleName("Recording duration")
-        self.seconds.setRange(.05, 300)
-        self.seconds.setDecimals(2)
-        self.seconds.setValue(1)
-        self.seconds.setSuffix(" s")
-        self.record = QPushButton("Record IQ…")
-        self.stop = QPushButton("Stop recording")
-        self.record_status = QLabel()
-        self.record_status.setWordWrap(True)
-        for widget in (self.record_source, self.connect_pluto, self.seconds, self.record, self.stop):
-            recording.addWidget(widget)
-        recording.addWidget(self.record_status, 1)
-        layout.addLayout(recording)
-        self.status.setText("Open or record IQ. Drag the waterfall selection to inspect a time and frequency region.")
+        self.status.setText("Select a recording, then click the waterfall or drag the selection to inspect the IQ.")
         layout.addWidget(self.status)
 
         plots = QSplitter(Qt.Orientation.Horizontal)
@@ -379,29 +344,19 @@ class DeepAnalysisPage(_AnalysisPage):
         self._zoom_timer = QTimer(self, singleShot=True, interval=140)
         self._zoom_timer.timeout.connect(self._refresh_view)
         self.waterfall.getViewBox().sigRangeChanged.connect(self._view_changed)
+        self.waterfall.scene().sigMouseClicked.connect(self._select_waterfall_point)
         self.roi.sigRegionChangeFinished.connect(self._analyze_region)
-        self._record_timer = QTimer(self, interval=150)
-        self._record_timer.timeout.connect(self._update_recording)
-        self._record_timer.start()
 
-        open_file.clicked.connect(lambda: self._choose_file(self._load))
-        demo.clicked.connect(lambda: self._load(analysis.pulse_demo))
-        snapshot.clicked.connect(lambda: self._load(wideband.analysis_capture))
+        self.open_recording.clicked.connect(lambda: self._choose_file(self._load))
+        self.open_demo.clicked.connect(lambda: self.open_saved_recording(analysis.PULSE_DEMO_RECORDING))
         self.zoom_selection.clicked.connect(self._zoom_to_region)
         self.select_view.clicked.connect(self._select_visible)
         self.reset_zoom.clicked.connect(self._reset_view)
-        self.record_source.currentIndexChanged.connect(self._update_recording)
-        self.connect_pluto.clicked.connect(lambda: self._wideband.choose_pluto(dialog_parent=self))
-        self._wideband.live_fault.connect(self._show_pluto_fault)
-        self.record.clicked.connect(self._start_recording)
-        self.stop.clicked.connect(lambda: self._recorder.finish())
         self.inspect_pulses.clicked.connect(lambda: self.selectionReady.emit(self._selection.capture))
         self._update_controls()
-        self._update_recording()
 
-    @property
-    def recording_in_progress(self):
-        return self._recorder is not None and not self._recorder.done.is_set()
+    def open_saved_recording(self, path):
+        self._load(lambda: analysis.open_capture(path))
 
     def _update_controls(self):
         has_source = self._capture is not None
@@ -412,11 +367,17 @@ class DeepAnalysisPage(_AnalysisPage):
     def _load(self, source):
         self._zoom_timer.stop()
         self._discard("view", "selection")
+        self._capture = self._selection = self._viewport = None
+        self.roi.hide()
+        self.image.clear()
+        for curve in (self.spectrum, self.selected_spectrum, self.selected_power, self.scatter):
+            curve.clear()
+        self.selection_readout.clear()
+        self.resolution.clear()
+        self._update_controls()
 
         def task():
             capture = source()
-            if capture is None:
-                raise ValueError("Load an IQ source in Wideband or wait for Pluto samples to arrive.")
             return capture, analysis.waterfall_view(capture, 0, len(capture.iq) / capture.rate_hz,
                                                     -capture.rate_hz / 2, capture.rate_hz / 2)
 
@@ -486,6 +447,22 @@ class DeepAnalysisPage(_AnalysisPage):
         self.roi.show()
         self._analyze_region()
 
+    def _select_waterfall_point(self, event):
+        if self._capture is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        view = self.waterfall.getViewBox()
+        if not view.sceneBoundingRect().contains(event.scenePos()):
+            return
+        point = view.mapSceneToView(event.scenePos())
+        capture = self._capture
+        half = capture.rate_hz / 2e6
+        duration = len(capture.iq) * 1000 / capture.rate_hz
+        width = min(self.roi.size().x(), 2 * half)
+        length = min(self.roi.size().y(), duration)
+        lower = float(np.clip(point.x() - width / 2, -half, half - width))
+        start = float(np.clip(point.y() - length / 2, 0, duration - length))
+        self._set_region(lower, lower + width, start, start + length)
+
     def _select_visible(self):
         capture = self._capture
         (lower, upper), (start, stop) = self.waterfall.viewRange()
@@ -525,65 +502,6 @@ class DeepAnalysisPage(_AnalysisPage):
         self.selection_readout.setText(self.selection_readout.text() + f" · mean power {selected.mean_dbfs:.2f} dBFS")
         self._update_controls()
 
-    def _start_recording(self):
-        filename, _ = QFileDialog.getSaveFileName(self, "Save an IQ recording", "recording.sigmf-meta",
-                                                 "SigMF metadata (*.sigmf-meta)")
-        if not filename:
-            return
-        path = Path(filename)
-        try:
-            if self.record_source.currentData() == "demo":
-                rate = analysis.DEMO_RATE_HZ
-                self._recorder = IQRecorder(path, rate, None, "Pulsed chirp demo",
-                                            round(rate * self.seconds.value()), queue_blocks=64)
-                Thread(target=analysis.stream_pulse_demo, args=(self._recorder,), daemon=True,
-                       name="signalx-demo-iq").start()
-            else:
-                monitor = self._wideband.live_monitor
-                if monitor is None:
-                    raise ValueError("Connect Pluto before recording IQ.")
-                self._recorder = monitor.start_recording(path, self.seconds.value())
-        except (ValueError, OSError) as exc:
-            self.status.setText(str(exc))
-        self._update_recording()
-
-    def _update_recording(self):
-        recorder = self._recorder
-        monitor = self._wideband.live_monitor
-        demo = self.record_source.currentData() == "demo"
-        connected = monitor is not None and not monitor.stopped
-        active = self.recording_in_progress
-        self.record_source.setEnabled(not active)
-        self.connect_pluto.setEnabled(not demo and not active)
-        self.connect_pluto.setText("Stop Pluto" if connected else "Connect Pluto…")
-        self.record.setEnabled((demo or connected) and not active)
-        self.stop.setEnabled(active and not recorder.input_done.is_set())
-        self.seconds.setEnabled(not active)
-        rate = analysis.DEMO_RATE_HZ if demo else monitor.rate if connected else None
-        if rate is not None:
-            self.seconds.setToolTip(f"Recording size · {rate * self.seconds.value() * 8 / 1e6:,.1f} MB of IQ")
-        if recorder is not None:
-            if not recorder.done.is_set():
-                state = "Saving" if recorder.input_done.is_set() else "Recording"
-                self.record_status.setText(f"{state} · {recorder.accepted_samples / recorder.rate_hz:.2f} s")
-            else:
-                self._recorder = None
-                if recorder.error:
-                    self.status.setText(recorder.error)
-                    self.record_status.setText("Recording failed")
-                else:
-                    self.record_status.setText(f"Saved {recorder.accepted_samples:,} samples")
-                    self._load(lambda: analysis.open_capture(recorder.path))
-        elif self.record_status.text() in ("", "Connect Pluto to record incoming IQ"):
-            self.record_status.setText("" if demo or connected else "Connect Pluto to record incoming IQ")
-
-    def _show_pluto_fault(self, error):
-        if self.record_source.currentData() == "pluto":
-            self.status.setText(f"Pluto stopped · {error}")
-
     def shutdown(self):
         self._zoom_timer.stop()
-        self._record_timer.stop()
-        if self._recorder is not None:
-            self._recorder.finish()
         super().shutdown()

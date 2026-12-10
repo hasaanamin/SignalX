@@ -1,0 +1,165 @@
+{
+  "sample_rate_hz": 1920000.0,
+  "block_size": 16384,
+  "queue_capacity": 128,
+  "acquisition_pool_bytes": 17826816,
+  "acquisition_buffer_seconds": 1.0922666666666667,
+  "scheduled": true,
+  "initialization_seconds": 0.506015999999363,
+  "elapsed_seconds": 600.098159199988,
+  "processing_cpus": null,
+  "acquisition_cpus": null,
+  "priority_class": "high",
+  "dsp_scheduling": "priority",
+  "dsp_wait": "block",
+  "file_backend": "buffered",
+  "profile_id": "adaptive_detection_b6414b8a2b5ccaaecd0fb40e298b2c9d01cf6613d910f1ccb21934c148a989c7",
+  "captures": 281724,
+  "captures_with_input_loss": 0,
+  "processed_samples": 1152000000,
+  "total_samples": 1152000000,
+  "acquisition_passed": true,
+  "scheduled_lossless_passed": true,
+  "latency_ms_percentiles": [
+    4.73,
+    6.48,
+    9.46
+  ],
+  "latency_tail_ms_percentiles": [
+    4.724067,
+    6.501424999999999,
+    9.540806450000021
+  ],
+  "latency_statistics": {
+    "scope": "whole_run",
+    "observations": 70313,
+    "resolution_ms": 0.01,
+    "limit_ms": 100.0,
+    "overflow_observations": 0,
+    "rounding": "upper bucket edge; overflow uses whole-run maximum"
+  },
+  "maximum_latency_ms": 40.451233,
+  "eof_tail_latency_ms": 97.9937,
+  "processing_ms_percentiles": [
+    3.6401499819476157,
+    4.990824993001297,
+    6.218475027708342,
+    18.288100021891296
+  ],
+  "latency_scope": "Block availability through preprocessing, capture assembly and capture sink",
+  "features": "disabled; every admitted IQ sample traverses detection/noise/segmentation/capture",
+  "runner": {
+    "state": "CLOSED",
+    "terminal_reason": "eof",
+    "read_samples": 1152000000,
+    "admitted_samples": 1152000000,
+    "queue_dropped_samples": 0,
+    "unaccepted_cancelled_samples": 0,
+    "processed_samples": 1152000000,
+    "failed_samples": 0,
+    "cancelled_samples": 0,
+    "queued_samples": 0,
+    "in_flight_samples": 0,
+    "outstanding_deliveries": 0,
+    "peak_outstanding": 5,
+    "read_timeouts": 0,
+    "trailing_lost_samples": 0,
+    "trailing_unknown_loss": false,
+    "reader_alive": false,
+    "error": null,
+    "unaccepted_failed_samples": 0
+  },
+  "source": {
+    "total_samples": 1152000000,
+    "read_samples": 1152000000,
+    "returned_samples": 1152000000,
+    "expired_samples": 0,
+    "unread_samples": 0,
+    "pending_samples": 0,
+    "trailing_lost_samples": 0,
+    "trailing_unknown_loss": false,
+    "source_epoch": 0,
+    "finished": true,
+    "cancelled": false,
+    "max_lateness_ns": 8699700
+  },
+  "retained": {
+    "retained_noise_samples": 0,
+    "retained_history_samples": 0
+  },
+  "errors": [],
+  "realtime_scheduling": {
+    "requested": false,
+    "applied": false,
+    "scope_released": true,
+    "restored": true,
+    "task": null,
+    "error": null,
+    "priority": 1
+  },
+  "acquisition_scheduling": {
+    "performance": {
+      "requested": true,
+      "applied": true,
+      "scope_released": true,
+      "restored": true,
+      "preferred_cpus": [
+        0
+      ],
+      "preferred_core_cpus": [
+        0,
+        1
+      ],
+      "affinity_restored": true,
+      "thread_qos_applied": true,
+      "thread_relative_priority": null,
+      "thread_priority_restored": true
+    },
+    "realtime": {
+      "requested": true,
+      "applied": true,
+      "scope_released": true,
+      "restored": true,
+      "task": "Pro Audio",
+      "error": null,
+      "priority": 2
+    }
+  },
+  "performance_qos": {
+    "requested": true,
+    "applied": true,
+    "scope_released": true,
+    "restored": true,
+    "preferred_cpus": [
+      2
+    ],
+    "preferred_core_cpus": [
+      2,
+      3
+    ],
+    "affinity_restored": true,
+    "thread_qos_applied": true,
+    "thread_relative_priority": 2,
+    "thread_priority_restored": true
+  },
+  "smt_reservation": {
+    "requested": false,
+    "applied": false,
+    "cpus": [],
+    "reason": "disabled",
+    "stopped": true,
+    "affinity_restored": true,
+    "error": null,
+    "worker_policy": null
+  },
+  "raw_captures_checked": 281724,
+  "expected_bursts": 281250,
+  "captured_bursts": 281250,
+  "extra_noise_captures": 474,
+  "capture_validation_failures": [],
+  "fixture_period_samples": 4096,
+  "fixture_on_samples": 256,
+  "scope": "Scheduled file acquisition + adaptive preprocessing + exact raw capture validation; features disabled",
+  "latency_passed": true,
+  "passed": true
+}

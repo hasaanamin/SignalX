@@ -1,0 +1,186 @@
+{
+  "snr_db": 0,
+  "publisher_test_frames": 29492,
+  "models": [
+    {
+      "model": "output\\ota_retrain\\correlation_ensemble\\short128.pt",
+      "sha256": "c98f0f3001a19ee7a07186bab4936f8be8ed08eeb9f077160c787ed1cfed1b4c",
+      "publisher_top1": {
+        "correct": 15015,
+        "frames": 17206,
+        "accuracy": 0.8726606965065002
+      },
+      "gated": {
+        "correct": 14831,
+        "frames": 17206,
+        "accuracy": 0.8619667291641235,
+        "accepted_known": 16195,
+        "false_accepts": 642
+      },
+      "catalog_only": {
+        "correct": 15401,
+        "frames": 17206,
+        "accuracy": 0.8950947523117065
+      },
+      "outside_predicted_in_catalog": 793,
+      "outside_frames": 12286,
+      "per_modulation": {
+        "16QAM": {
+          "correct": 2084,
+          "frames": 2458,
+          "accuracy": 0.8478437662124634
+        },
+        "2FSK": {
+          "correct": 2105,
+          "frames": 2458,
+          "accuracy": 0.8563873171806335
+        },
+        "64QAM": {
+          "correct": 2023,
+          "frames": 2458,
+          "accuracy": 0.8230268359184265
+        },
+        "8PSK": {
+          "correct": 2097,
+          "frames": 2458,
+          "accuracy": 0.8531326055526733
+        },
+        "BPSK": {
+          "correct": 2418,
+          "frames": 2458,
+          "accuracy": 0.9837266206741333
+        },
+        "GMSK": {
+          "correct": 2336,
+          "frames": 2458,
+          "accuracy": 0.9503661394119263
+        },
+        "QPSK": {
+          "correct": 1952,
+          "frames": 2458,
+          "accuracy": 0.7941415905952454
+        }
+      }
+    },
+    {
+      "model": "output\\ota_retrain\\hardclass_ensemble\\short128.pt",
+      "sha256": "a6b2b7f70bcf8f969b6a171accd528e00e785796577ce7445af648e9e2e6f7ab",
+      "publisher_top1": {
+        "correct": 15365,
+        "frames": 17206,
+        "accuracy": 0.893002450466156
+      },
+      "gated": {
+        "correct": 15230,
+        "frames": 17206,
+        "accuracy": 0.8851563334465027,
+        "accepted_known": 16447,
+        "false_accepts": 680
+      },
+      "catalog_only": {
+        "correct": 15643,
+        "frames": 17206,
+        "accuracy": 0.9091596007347107
+      },
+      "outside_predicted_in_catalog": 815,
+      "outside_frames": 12286,
+      "per_modulation": {
+        "16QAM": {
+          "correct": 2129,
+          "frames": 2458,
+          "accuracy": 0.8661513328552246
+        },
+        "2FSK": {
+          "correct": 2152,
+          "frames": 2458,
+          "accuracy": 0.8755085468292236
+        },
+        "64QAM": {
+          "correct": 2126,
+          "frames": 2458,
+          "accuracy": 0.8649308085441589
+        },
+        "8PSK": {
+          "correct": 2101,
+          "frames": 2458,
+          "accuracy": 0.8547599911689758
+        },
+        "BPSK": {
+          "correct": 2412,
+          "frames": 2458,
+          "accuracy": 0.981285572052002
+        },
+        "GMSK": {
+          "correct": 2346,
+          "frames": 2458,
+          "accuracy": 0.9544345140457153
+        },
+        "QPSK": {
+          "correct": 2099,
+          "frames": 2458,
+          "accuracy": 0.8539462685585022
+        }
+      }
+    },
+    {
+      "model": "output\\ota_retrain\\hardclass_open_set\\short128.pt",
+      "sha256": "a6b2b7f70bcf8f969b6a171accd528e00e785796577ce7445af648e9e2e6f7ab",
+      "publisher_top1": {
+        "correct": 15365,
+        "frames": 17206,
+        "accuracy": 0.893002450466156
+      },
+      "gated": {
+        "correct": 15067,
+        "frames": 17206,
+        "accuracy": 0.8756828904151917,
+        "accepted_known": 16278,
+        "false_accepts": 529
+      },
+      "catalog_only": {
+        "correct": 15643,
+        "frames": 17206,
+        "accuracy": 0.9091596007347107
+      },
+      "outside_predicted_in_catalog": 815,
+      "outside_frames": 12286,
+      "per_modulation": {
+        "16QAM": {
+          "correct": 2129,
+          "frames": 2458,
+          "accuracy": 0.8661513328552246
+        },
+        "2FSK": {
+          "correct": 2152,
+          "frames": 2458,
+          "accuracy": 0.8755085468292236
+        },
+        "64QAM": {
+          "correct": 2126,
+          "frames": 2458,
+          "accuracy": 0.8649308085441589
+        },
+        "8PSK": {
+          "correct": 2101,
+          "frames": 2458,
+          "accuracy": 0.8547599911689758
+        },
+        "BPSK": {
+          "correct": 2412,
+          "frames": 2458,
+          "accuracy": 0.981285572052002
+        },
+        "GMSK": {
+          "correct": 2346,
+          "frames": 2458,
+          "accuracy": 0.9544345140457153
+        },
+        "QPSK": {
+          "correct": 2099,
+          "frames": 2458,
+          "accuracy": 0.8539462685585022
+        }
+      }
+    }
+  ]
+}

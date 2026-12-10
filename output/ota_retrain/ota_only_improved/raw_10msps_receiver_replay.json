@@ -1,0 +1,44 @@
+{
+  "model_sha256": "2c805daf07ee344af8a7eb7c1ae316c96bf025c440c445341410a3786ac888b1",
+  "prior_model_sha256": "5ec2fd5234376e1402f6659bb1b6353cf3ea6eaa7086588a5e0f86264d1321da",
+  "matches_publisher_heldout_input_order": true,
+  "records": [
+    {
+      "modulation": "BPSK",
+      "signal": "SATCOM",
+      "tx_gain_db": 0,
+      "frames": 64,
+      "predictions": {
+        "bpsk": 63,
+        "declined": 1
+      }
+    },
+    {
+      "modulation": "BPSK",
+      "signal": "SATCOM",
+      "tx_gain_db": 16,
+      "frames": 64,
+      "predictions": {
+        "bpsk": 64
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-detection",
+      "tx_gain_db": 0,
+      "frames": 64,
+      "predictions": {
+        "declined": 64
+      }
+    },
+    {
+      "modulation": "PULSED",
+      "signal": "Airborne-detection",
+      "tx_gain_db": 16,
+      "frames": 64,
+      "predictions": {
+        "declined": 64
+      }
+    }
+  ]
+}

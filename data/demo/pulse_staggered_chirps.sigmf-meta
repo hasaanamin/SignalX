@@ -1,0 +1,16 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.5",
+    "core:sample_rate": 1000000,
+    "core:recorder": "SignalX",
+    "core:description": "Synthetic downward chirps with alternating 2 ms and 3 ms PRI"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:global_index": 0
+    }
+  ],
+  "annotations": []
+}

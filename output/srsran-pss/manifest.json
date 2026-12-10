@@ -1,0 +1,8 @@
+{
+  "upstream": "https://raw.githubusercontent.com/srsran/srsRAN_4G/bef8680d5f9714f3e040e6f9cbc88d7888439b6d/lib/src/phy/utils/convolution.c",
+  "commit": "bef8680d5f9714f3e040e6f9cbc88d7888439b6d",
+  "source_sha256": "905e2aa3fb19f9a79042f1b3a95a896a008a14ef983380c9689ac0ec084d060b",
+  "library_sha256": "4db96af96151b9f10c6c4aeedf7ed6a7811749240c3176268a1c80c44d86e8b5",
+  "function": "srsran_conv_fft_cc_run_opt",
+  "license": "AGPL-3.0-or-later"
+}

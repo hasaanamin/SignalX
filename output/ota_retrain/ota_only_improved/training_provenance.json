@@ -1,0 +1,34 @@
+{
+  "model_sha256": "0baa5b3c7a356dace524ac7f5b3712f909e924acaf9ad8552c474bf86cd8da38",
+  "short_network_sha256": "a6b2b7f70bcf8f969b6a171accd528e00e785796577ce7445af648e9e2e6f7ab",
+  "distinct_publisher_training_frames": 1547674,
+  "additional_pool_size": 600000,
+  "additional_frames_outside_previous_pools": 56331,
+  "testing_source": "https://github.com/penguin8867/OTA-ModSet",
+  "accelerator": "NVIDIA GeForce MX550 (2 GiB)",
+  "raw_rate_verifier_source": "https://github.com/ANDROComputationalSolutions/RadarCommDataset",
+  "raw_rate_training_frames": 12288,
+  "previous_model_sha256": "2c805daf07ee344af8a7eb7c1ae316c96bf025c440c445341410a3786ac888b1",
+  "weak_qpsk_retry": {
+    "training_examples": 74,
+    "raw_training_bursts": 38,
+    "channelized_training_views": 36,
+    "observation_samples": 131072,
+    "sample_rate_hz": 2000000,
+    "tested_spectrum_selection_hz": 750000,
+    "fitted_on_recorded_iq_only": true,
+    "replay_report": "output/ota_retrain/weak_preprocessing/receiver_release_replay.json",
+    "verifier_ablation": "output/ota_retrain/weak_preprocessing/conditioned/long_ablation.json",
+    "additional_433mhz_replay": "output/ota_retrain/weak_preprocessing/433mhz_independent_check.json"
+  },
+  "pre_symbol_dispatch_model_sha256": "aebb1510f4ef456d24c25ee90c565db13e395c78db3b430e2dd397bbbf27f6af",
+  "standalone_symbol_dispatch": {
+    "qualified": [
+      "qpsk"
+    ],
+    "verified_raw_routes": 24,
+    "verified_spectrum_routes": 24,
+    "negative_windows_per_path": 16,
+    "report": "output/ota_receiver_fixes/qpsk_symbol_qualification.json"
+  }
+}

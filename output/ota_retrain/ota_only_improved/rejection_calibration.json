@@ -1,0 +1,258 @@
+{
+  "false_acceptance_limit_on_validation": 0.035,
+  "thresholds": {
+    "16qam": 0.3,
+    "2fsk": 0.3,
+    "64qam": 0.3,
+    "8psk": 0.325,
+    "bpsk": 0.3,
+    "gmsk": 0.3,
+    "qpsk": 0.37500000000000006
+  },
+  "margins": {
+    "16qam": 0.08,
+    "2fsk": 0.06,
+    "64qam": 0.25,
+    "8psk": 0.3,
+    "bpsk": 0.15,
+    "gmsk": 0.06,
+    "qpsk": 0.0
+  },
+  "validation": {
+    "baseline": {
+      "-6": {
+        "correct": 218,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 61,
+        "accuracy": 0.15571428571428572,
+        "false_acceptance": 0.061
+      },
+      "-4": {
+        "correct": 559,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 103,
+        "accuracy": 0.3992857142857143,
+        "false_acceptance": 0.103
+      },
+      "-2": {
+        "correct": 961,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 100,
+        "accuracy": 0.6864285714285714,
+        "false_acceptance": 0.1
+      },
+      "0": {
+        "correct": 1248,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 51,
+        "accuracy": 0.8914285714285715,
+        "false_acceptance": 0.051
+      },
+      "2": {
+        "correct": 1352,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 22,
+        "accuracy": 0.9657142857142857,
+        "false_acceptance": 0.022
+      },
+      "4": {
+        "correct": 1381,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 3,
+        "accuracy": 0.9864285714285714,
+        "false_acceptance": 0.003
+      },
+      "at_or_above_0": {
+        "correct": 13738,
+        "known": 14000,
+        "outside": 10000,
+        "false_accepts": 78,
+        "accuracy": 0.9812857142857143,
+        "false_acceptance": 0.0078
+      }
+    },
+    "candidate": {
+      "-6": {
+        "correct": 232,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 62,
+        "accuracy": 0.1657142857142857,
+        "false_acceptance": 0.062
+      },
+      "-4": {
+        "correct": 551,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 101,
+        "accuracy": 0.39357142857142857,
+        "false_acceptance": 0.101
+      },
+      "-2": {
+        "correct": 944,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 83,
+        "accuracy": 0.6742857142857143,
+        "false_acceptance": 0.083
+      },
+      "0": {
+        "correct": 1238,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 35,
+        "accuracy": 0.8842857142857142,
+        "false_acceptance": 0.035
+      },
+      "2": {
+        "correct": 1348,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 17,
+        "accuracy": 0.9628571428571429,
+        "false_acceptance": 0.017
+      },
+      "4": {
+        "correct": 1379,
+        "known": 1400,
+        "outside": 1000,
+        "false_accepts": 2,
+        "accuracy": 0.985,
+        "false_acceptance": 0.002
+      },
+      "at_or_above_0": {
+        "correct": 13720,
+        "known": 14000,
+        "outside": 10000,
+        "false_accepts": 56,
+        "accuracy": 0.98,
+        "false_acceptance": 0.0056
+      }
+    }
+  },
+  "test": {
+    "baseline": {
+      "-6": {
+        "correct": 267,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 62,
+        "accuracy": 0.15257142857142858,
+        "false_acceptance": 0.0496
+      },
+      "-4": {
+        "correct": 659,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 121,
+        "accuracy": 0.37657142857142856,
+        "false_acceptance": 0.0968
+      },
+      "-2": {
+        "correct": 1175,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 138,
+        "accuracy": 0.6714285714285714,
+        "false_acceptance": 0.1104
+      },
+      "0": {
+        "correct": 1530,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 86,
+        "accuracy": 0.8742857142857143,
+        "false_acceptance": 0.0688
+      },
+      "2": {
+        "correct": 1686,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 19,
+        "accuracy": 0.9634285714285714,
+        "false_acceptance": 0.0152
+      },
+      "4": {
+        "correct": 1733,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 4,
+        "accuracy": 0.9902857142857143,
+        "false_acceptance": 0.0032
+      },
+      "at_or_above_0": {
+        "correct": 17135,
+        "known": 17500,
+        "outside": 12500,
+        "false_accepts": 114,
+        "accuracy": 0.9791428571428571,
+        "false_acceptance": 0.00912
+      }
+    },
+    "candidate": {
+      "-6": {
+        "correct": 285,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 64,
+        "accuracy": 0.16285714285714287,
+        "false_acceptance": 0.0512
+      },
+      "-4": {
+        "correct": 661,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 118,
+        "accuracy": 0.3777142857142857,
+        "false_acceptance": 0.0944
+      },
+      "-2": {
+        "correct": 1154,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 116,
+        "accuracy": 0.6594285714285715,
+        "false_acceptance": 0.0928
+      },
+      "0": {
+        "correct": 1522,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 62,
+        "accuracy": 0.8697142857142857,
+        "false_acceptance": 0.0496
+      },
+      "2": {
+        "correct": 1680,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 16,
+        "accuracy": 0.96,
+        "false_acceptance": 0.0128
+      },
+      "4": {
+        "correct": 1732,
+        "known": 1750,
+        "outside": 1250,
+        "false_accepts": 2,
+        "accuracy": 0.9897142857142858,
+        "false_acceptance": 0.0016
+      },
+      "at_or_above_0": {
+        "correct": 17117,
+        "known": 17500,
+        "outside": 12500,
+        "false_accepts": 83,
+        "accuracy": 0.9781142857142857,
+        "false_acceptance": 0.00664
+      }
+    }
+  },
+  "model_sha256": "5ec2fd5234376e1402f6659bb1b6353cf3ea6eaa7086588a5e0f86264d1321da"
+}
